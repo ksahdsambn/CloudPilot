@@ -1,0 +1,39 @@
+# CloudPilot Caddy v2 HTTPS Reverse Proxy Example
+# Replace cloudpilot.example.com with your formal domain name.
+# Ensure CloudPilot .env sets:
+#   CP_PUBLIC_ORIGIN=https://cloudpilot.example.com
+#   CP_COOKIE_SECURE=true
+#   CP_TRUSTED_PROXIES=127.0.0.1/32,::1/128,172.16.0.0/12
+
+cloudpilot.example.com {
+    encode zstd gzip
+
+    request_body {
+        max_size 64MB
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "DENY"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        -Server
+    }
+
+    # SSE event stream: disable response buffering so real-time updates flush immediately
+    @sse {
+        path /api/v1/events/stream*
+    }
+    reverse_proxy @sse 127.0.0.1:8080 {
+        flush_interval -1
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+        header_up X-Real-IP {remote_host}
+    }
+
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Forwarded-Host {host}
+        header_up X-Real-IP {remote_host}
+    }
+}

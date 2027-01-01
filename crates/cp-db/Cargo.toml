@@ -1,0 +1,22 @@
+[package]
+name = "cp-db"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "PostgreSQL 17 SQLx connection pools, forced-RLS transaction context, migrations, and repository implementations"
+
+[dependencies]
+cp-core.workspace = true
+
+async-trait.workspace = true
+chrono.workspace = true
+ipnet.workspace = true
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true

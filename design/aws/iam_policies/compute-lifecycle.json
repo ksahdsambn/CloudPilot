@@ -1,0 +1,154 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LightsailManagedInstanceLifecycle",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:StartInstance",
+        "lightsail:StopInstance",
+        "lightsail:RebootInstance",
+        "lightsail:OpenInstancePublicPorts",
+        "lightsail:CloseInstancePublicPorts",
+        "lightsail:PutInstancePublicPorts",
+        "lightsail:SetIpAddressType"
+      ],
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailManagedInstanceSensitiveAccess",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:GetInstanceAccessDetails"
+      ],
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailManagedInstanceSnapshotCreate",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:CreateInstanceSnapshot"
+      ],
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot",
+          "aws:RequestTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailManagedStaticIpBindUnbind",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:AttachStaticIp",
+        "lightsail:DetachStaticIp"
+      ],
+      "Resource": [
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:StaticIp/${MANAGED_PREFIX}*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailManagedDiskAttachDetach",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:AttachDisk",
+        "lightsail:DetachDisk"
+      ],
+      "Resource": [
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailManagedDiskSnapshotCreate",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:CreateDiskSnapshot"
+      ],
+      "Resource": [
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot",
+          "aws:RequestTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailApplyTagsToNewManagedSnapshots",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/${MANAGED_PREFIX}*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailManagedMetadataTagUpdate",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:TagResource",
+        "lightsail:UntagResource"
+      ],
+      "Resource": [
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:StaticIp/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:KeyPair/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/${MANAGED_PREFIX}*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "DenyRemovingManagedByOwnershipMarker",
+      "Effect": "Deny",
+      "Action": [
+        "lightsail:UntagResource"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "ManagedBy"
+          ]
+        }
+      }
+    }
+  ]
+}

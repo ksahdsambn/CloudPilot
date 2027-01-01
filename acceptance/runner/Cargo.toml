@@ -1,0 +1,39 @@
+[package]
+name = "cp-acceptance-runner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "Task B10: Acceptance verification dispatcher (local, live, operations, performance, cleanup, release)"
+
+[lib]
+name = "cp_acceptance_runner"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cp-verify"
+path = "src/main.rs"
+
+[dependencies]
+cp-core.workspace = true
+cp-providers.workspace = true
+cp-sim.workspace = true
+
+anyhow.workspace = true
+aws-config.workspace = true
+aws-credential-types.workspace = true
+aws-sdk-lightsail.workspace = true
+aws-sdk-servicequotas.workspace = true
+aws-sdk-sts.workspace = true
+chrono.workspace = true
+clap.workspace = true
+hex.workspace = true
+hmac.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+url.workspace = true

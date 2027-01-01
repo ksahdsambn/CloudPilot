@@ -1,0 +1,319 @@
+[package]
+name = "cp-integration-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "Pre-mounted integration and acceptance test suites B01..D36 and E01..E11"
+
+[dependencies]
+cp-core.workspace = true
+cp-db.workspace = true
+cp-providers.workspace = true
+cp-domain.workspace = true
+cp-jobs.workspace = true
+cp-http.workspace = true
+cloudpilot = { path = "../crates/cloudpilot" }
+cp-sim.workspace = true
+
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[[test]]
+name = "B01"
+path = "B01/mod.rs"
+
+[[test]]
+name = "B02"
+path = "B02/mod.rs"
+
+[[test]]
+name = "B03"
+path = "B03/mod.rs"
+
+[[test]]
+name = "B04"
+path = "B04/mod.rs"
+
+[[test]]
+name = "B05"
+path = "B05/mod.rs"
+
+[[test]]
+name = "B06"
+path = "B06/mod.rs"
+
+[[test]]
+name = "B07"
+path = "B07/mod.rs"
+
+[[test]]
+name = "B08"
+path = "B08/mod.rs"
+
+[[test]]
+name = "B09"
+path = "B09/mod.rs"
+
+[[test]]
+name = "B10"
+path = "B10/mod.rs"
+
+[[test]]
+name = "B11"
+path = "B11/mod.rs"
+
+[[test]]
+name = "B12"
+path = "B12/mod.rs"
+
+[[test]]
+name = "C01"
+path = "C01/mod.rs"
+
+[[test]]
+name = "C02"
+path = "C02/mod.rs"
+
+[[test]]
+name = "C03"
+path = "C03/mod.rs"
+
+[[test]]
+name = "C04"
+path = "C04/mod.rs"
+
+[[test]]
+name = "C05"
+path = "C05/mod.rs"
+
+[[test]]
+name = "C06"
+path = "C06/mod.rs"
+
+[[test]]
+name = "C07"
+path = "C07/mod.rs"
+
+[[test]]
+name = "C08"
+path = "C08/mod.rs"
+
+[[test]]
+name = "C09"
+path = "C09/mod.rs"
+
+[[test]]
+name = "C10"
+path = "C10/mod.rs"
+
+[[test]]
+name = "C11"
+path = "C11/mod.rs"
+
+[[test]]
+name = "C12"
+path = "C12/mod.rs"
+
+[[test]]
+name = "C13"
+path = "C13/mod.rs"
+
+[[test]]
+name = "D01"
+path = "D01/mod.rs"
+
+[[test]]
+name = "D02"
+path = "D02/mod.rs"
+
+[[test]]
+name = "D03"
+path = "D03/mod.rs"
+
+[[test]]
+name = "D04"
+path = "D04/mod.rs"
+
+[[test]]
+name = "D05"
+path = "D05/mod.rs"
+
+[[test]]
+name = "D06"
+path = "D06/mod.rs"
+
+[[test]]
+name = "D07"
+path = "D07/mod.rs"
+
+[[test]]
+name = "D08"
+path = "D08/mod.rs"
+
+[[test]]
+name = "D09"
+path = "D09/mod.rs"
+
+[[test]]
+name = "D10"
+path = "D10/mod.rs"
+
+[[test]]
+name = "D11"
+path = "D11/mod.rs"
+
+[[test]]
+name = "D12"
+path = "D12/mod.rs"
+
+[[test]]
+name = "D13"
+path = "D13/mod.rs"
+
+[[test]]
+name = "D14"
+path = "D14/mod.rs"
+
+[[test]]
+name = "D15"
+path = "D15/mod.rs"
+
+[[test]]
+name = "D16"
+path = "D16/mod.rs"
+
+[[test]]
+name = "D17"
+path = "D17/mod.rs"
+
+[[test]]
+name = "D18"
+path = "D18/mod.rs"
+
+[[test]]
+name = "D19"
+path = "D19/mod.rs"
+
+[[test]]
+name = "D20"
+path = "D20/mod.rs"
+
+[[test]]
+name = "D21"
+path = "D21/mod.rs"
+
+[[test]]
+name = "D22"
+path = "D22/mod.rs"
+
+[[test]]
+name = "D23"
+path = "D23/mod.rs"
+
+[[test]]
+name = "D24"
+path = "D24/mod.rs"
+
+[[test]]
+name = "D25"
+path = "D25/mod.rs"
+
+[[test]]
+name = "D26"
+path = "D26/mod.rs"
+
+[[test]]
+name = "D27"
+path = "D27/mod.rs"
+
+[[test]]
+name = "D28"
+path = "D28/mod.rs"
+
+[[test]]
+name = "D29"
+path = "D29/mod.rs"
+
+[[test]]
+name = "D30"
+path = "D30/mod.rs"
+
+[[test]]
+name = "D31"
+path = "D31/mod.rs"
+
+[[test]]
+name = "D32"
+path = "D32/mod.rs"
+
+[[test]]
+name = "D33"
+path = "D33/mod.rs"
+
+[[test]]
+name = "D34"
+path = "D34/mod.rs"
+
+[[test]]
+name = "D35"
+path = "D35/mod.rs"
+
+[[test]]
+name = "D36"
+path = "D36/mod.rs"
+
+[[test]]
+name = "E01"
+path = "acceptance/E01/mod.rs"
+
+[[test]]
+name = "E02"
+path = "acceptance/E02/mod.rs"
+
+[[test]]
+name = "E03"
+path = "acceptance/E03/mod.rs"
+
+[[test]]
+name = "E04"
+path = "acceptance/E04/mod.rs"
+
+[[test]]
+name = "E05"
+path = "acceptance/E05/mod.rs"
+
+[[test]]
+name = "E06"
+path = "acceptance/E06/mod.rs"
+
+[[test]]
+name = "E07"
+path = "acceptance/E07/mod.rs"
+
+[[test]]
+name = "E08"
+path = "acceptance/E08/mod.rs"
+
+[[test]]
+name = "E09"
+path = "acceptance/E09/mod.rs"
+
+[[test]]
+name = "E10"
+path = "acceptance/E10/mod.rs"
+
+[[test]]
+name = "E11"
+path = "acceptance/E11/mod.rs"

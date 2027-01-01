@@ -1,0 +1,1020 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ApiError, type ApiSchemas } from '@/api/client'
+import { announceStatus, useAuthStore } from '@/shell/authStore'
+import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
+import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
+import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import ErrorBanner from '@/shell/ErrorBanner.vue'
+import TrafficSubnav from '../components/TrafficSubnav.vue'
+import { acquireTrafficConfirmationToken, ensureTrafficReauth, trafficApi } from '../api'
+import {
+  ACTION_MODE_META,
+  formatBpsPercent,
+  formatBytesDecimal,
+  hasStopThenHigherDestroyTrap,
+  unitToBytes,
+  validateTiersAscending,
+  type TrafficActionMode,
+  type TrafficThresholdTier,
+  type TrafficUnit,
+} from '../helpers'
+import '../traffic.css'
+
+interface EditableTier {
+  threshold_kind: 'percent_bps' | 'absolute_bytes'
+  percent_input: number
+  abs_amount: number
+  abs_unit: TrafficUnit
+  reserve_bytes: number
+  action_mode: TrafficActionMode
+  delay_after_stop_minutes: number | null
+}
+
+const auth = useAuthStore()
+const isAdmin = computed(() => auth.isSuperAdmin.value)
+const isReadonly = computed(() => auth.isReadonly.value)
+
+const loading = ref(true)
+const saving = ref(false)
+const deletingId = ref<string | null>(null)
+const updatedAt = ref<string | null>(null)
+const localError = ref<ApiError | null>(null)
+const validationErrors = ref<string[]>([])
+const actionFeedback = ref<string | null>(null)
+
+const rules = ref<ApiSchemas['TrafficRule'][]>([])
+const instances = ref<ApiSchemas['InstanceSummary'][]>([])
+const pools = ref<ApiSchemas['SharedTrafficPool'][]>([])
+const users = ref<ApiSchemas['UserProfile'][]>([])
+const channels = ref<ApiSchemas['NotificationChannel'][]>([])
+const scopeFilter = ref<'all' | 'instance' | 'user' | 'shared_pool'>('all')
+
+const editingRuleId = ref<string | null>(null)
+const dangerModalOpen = ref(false)
+
+const form = reactive<{
+  scope_type: 'instance' | 'user' | 'shared_pool'
+  scope_id: string
+  enabled: boolean
+  auto_destroy_enabled: boolean
+  countdown_minutes: number
+  accelerate_collection: boolean
+  block_create_on_exceed: boolean
+  max_affected_instances: number | null
+  selection_order: 'highest_usage' | 'lowest_usage' | 'newest_first' | 'oldest_first' | null
+  excluded_instance_ids: string[]
+  authorized_instance_ids: string[]
+  tiers: EditableTier[]
+}>({
+  scope_type: 'instance',
+  scope_id: '',
+  enabled: true,
+  auto_destroy_enabled: false,
+  countdown_minutes: 30,
+  accelerate_collection: false,
+  block_create_on_exceed: false,
+  max_affected_instances: null,
+  selection_order: 'highest_usage',
+  excluded_instance_ids: [],
+  authorized_instance_ids: [],
+  tiers: [
+    {
+      threshold_kind: 'percent_bps',
+      percent_input: 70,
+      abs_amount: 500,
+      abs_unit: 'GB',
+      reserve_bytes: 0,
+      action_mode: 'notify_only',
+      delay_after_stop_minutes: null,
+    },
+    {
+      threshold_kind: 'percent_bps',
+      percent_input: 85,
+      abs_amount: 800,
+      abs_unit: 'GB',
+      reserve_bytes: 0,
+      action_mode: 'notify_only',
+      delay_after_stop_minutes: null,
+    },
+  ],
+})
+
+const hasEmergencyChannel = computed(() =>
+  channels.value.some((c) => c.enabled),
+)
+
+const filteredRules = computed(() => {
+  if (scopeFilter.value === 'all') return rules.value
+  return rules.value.filter((r) => r.scope_type === scopeFilter.value)
+})
+
+const builtTiers = computed<TrafficThresholdTier[]>(() =>
+  form.tiers.map((t, index) => {
+    const thresholdValue =
+      t.threshold_kind === 'percent_bps'
+        ? Math.round(t.percent_input * 100)
+        : (unitToBytes(t.abs_amount, t.abs_unit) ?? 0)
+    return {
+      tier_order: index + 1,
+      threshold_kind: t.threshold_kind,
+      threshold_value: thresholdValue,
+      reserve_bytes: Math.max(0, Math.trunc(t.reserve_bytes || 0)),
+      action_mode: t.action_mode,
+      delay_after_stop_minutes:
+        t.action_mode === 'stop_then_delay_destroy'
+          ? (t.delay_after_stop_minutes ?? 60)
+          : null,
+    }
+  }),
+)
+
+const hasTrapWarning = computed(() => hasStopThenHigherDestroyTrap(builtTiers.value))
+
+const requiresDestroyConfirmation = computed(
+  () =>
+    form.auto_destroy_enabled ||
+    builtTiers.value.some((t) => ACTION_MODE_META[t.action_mode].isDestroy),
+)
+
+const scopeTargetOptions = computed(() => {
+  if (form.scope_type === 'instance') {
+    return instances.value.map((i) => ({
+      id: i.id,
+      label: `${i.alias} (${i.cloud_name} · ${i.region})`,
+    }))
+  }
+  if (form.scope_type === 'shared_pool') {
+    return pools.value.map((p) => ({
+      id: p.id,
+      label: `${p.account_alias || p.account_id} · ${p.region} · ${p.bundle_equivalence_group} (${p.period})`,
+    }))
+  }
+  if (isAdmin.value && users.value.length > 0) {
+    return users.value.map((u) => ({
+      id: u.id,
+      label: `${u.display_name || u.username} (${u.role})`,
+    }))
+  }
+  const meId = auth.state.user?.id
+  return meId
+    ? [{ id: meId, label: `${auth.state.user?.display_name || auth.state.user?.username} (本人)` }]
+    : []
+})
+
+function primaryActionMode(tiers: TrafficThresholdTier[]): TrafficActionMode {
+  for (const mode of [
+    'snapshot_then_destroy',
+    'stop_then_delay_destroy',
+    'destroy_notify',
+    'stop',
+    'notify_only',
+  ] as TrafficActionMode[]) {
+    if (tiers.some((t) => t.action_mode === mode)) return mode
+  }
+  return 'notify_only'
+}
+
+function applyBuiltinTemplate() {
+  form.tiers = [
+    {
+      threshold_kind: 'percent_bps',
+      percent_input: 70,
+      abs_amount: 700,
+      abs_unit: 'GB',
+      reserve_bytes: 0,
+      action_mode: 'notify_only',
+      delay_after_stop_minutes: null,
+    },
+    {
+      threshold_kind: 'percent_bps',
+      percent_input: 85,
+      abs_amount: 850,
+      abs_unit: 'GB',
+      reserve_bytes: 0,
+      action_mode: 'notify_only',
+      delay_after_stop_minutes: null,
+    },
+    {
+      threshold_kind: 'percent_bps',
+      percent_input: 90,
+      abs_amount: 900,
+      abs_unit: 'GB',
+      reserve_bytes: 0,
+      action_mode: 'notify_only',
+      delay_after_stop_minutes: null,
+    },
+    {
+      threshold_kind: 'percent_bps',
+      percent_input: 95,
+      abs_amount: 950,
+      abs_unit: 'GB',
+      reserve_bytes: 0,
+      action_mode: 'stop',
+      delay_after_stop_minutes: null,
+    },
+  ]
+  validationErrors.value = []
+}
+
+function addTier() {
+  const last = form.tiers[form.tiers.length - 1]
+  form.tiers.push({
+    threshold_kind: last?.threshold_kind ?? 'percent_bps',
+    percent_input: Math.min(100, (last?.percent_input ?? 70) + 5),
+    abs_amount: (last?.abs_amount ?? 500) + 100,
+    abs_unit: last?.abs_unit ?? 'GB',
+    reserve_bytes: 0,
+    action_mode: 'notify_only',
+    delay_after_stop_minutes: null,
+  })
+}
+
+function removeTier(index: number) {
+  if (form.tiers.length <= 1) return
+  form.tiers.splice(index, 1)
+}
+
+function resetForm() {
+  editingRuleId.value = null
+  form.scope_type = 'instance'
+  form.scope_id = instances.value[0]?.id ?? ''
+  form.enabled = true
+  form.auto_destroy_enabled = false
+  form.countdown_minutes = 30
+  form.accelerate_collection = false
+  form.block_create_on_exceed = false
+  form.max_affected_instances = null
+  form.selection_order = 'highest_usage'
+  form.excluded_instance_ids = []
+  form.authorized_instance_ids = []
+  validationErrors.value = []
+}
+
+function startEditRule(rule: ApiSchemas['TrafficRule']) {
+  editingRuleId.value = rule.id
+  form.scope_type = rule.scope_type
+  form.scope_id = rule.scope_id
+  form.enabled = rule.enabled
+  form.auto_destroy_enabled = rule.auto_destroy_enabled
+  form.countdown_minutes = rule.countdown_minutes
+  form.accelerate_collection = rule.accelerate_collection
+  form.block_create_on_exceed = rule.block_create_on_exceed
+  form.max_affected_instances = rule.max_affected_instances ?? null
+  form.selection_order = rule.selection_order ?? 'highest_usage'
+  form.excluded_instance_ids = [...(rule.excluded_instance_ids ?? [])]
+  form.authorized_instance_ids = [...(rule.authorized_instance_ids ?? [])]
+  form.tiers = rule.tiers.map((t) => ({
+    threshold_kind: t.threshold_kind,
+    percent_input: t.threshold_kind === 'percent_bps' ? t.threshold_value / 100 : 80,
+    abs_amount:
+      t.threshold_kind === 'absolute_bytes'
+        ? Number((t.threshold_value / 1_000_000_000).toFixed(3))
+        : 500,
+    abs_unit: 'GB',
+    reserve_bytes: t.reserve_bytes,
+    action_mode: t.action_mode,
+    delay_after_stop_minutes: t.delay_after_stop_minutes ?? null,
+  }))
+  validationErrors.value = []
+}
+
+function toggleArrayId(list: string[], id: string) {
+  const idx = list.indexOf(id)
+  if (idx >= 0) list.splice(idx, 1)
+  else list.push(id)
+}
+
+async function loadData() {
+  loading.value = true
+  localError.value = null
+  try {
+    const [ruleRes, instRes, chanRes] = await Promise.all([
+      trafficApi.listTrafficRules({ limit: 100 }),
+      trafficApi.listInstances({ limit: 100 }),
+      trafficApi.listNotificationChannels({ limit: 50 }),
+    ])
+    rules.value = ruleRes.items
+    instances.value = instRes.items
+    channels.value = chanRes.items
+
+    if (isAdmin.value) {
+      const [poolRes, userRes] = await Promise.all([
+        trafficApi.listSharedPools({ limit: 50 }),
+        trafficApi.listUsers({ limit: 100 }),
+      ])
+      pools.value = poolRes.items
+      users.value = userRes.items
+    }
+
+    if (!form.scope_id && instRes.items.length > 0) {
+      form.scope_id = instRes.items[0]!.id
+    }
+    updatedAt.value = new Date().toISOString()
+  } catch (err) {
+    if (err instanceof ApiError) localError.value = err
+  } finally {
+    loading.value = false
+  }
+}
+
+function buildPayload(): ApiSchemas['CreateTrafficRuleRequest'] {
+  return {
+    scope_type: form.scope_type,
+    scope_id: form.scope_id.trim(),
+    enabled: form.enabled,
+    tiers: builtTiers.value,
+    auto_destroy_enabled: form.auto_destroy_enabled,
+    countdown_minutes: Math.max(1, Math.min(10080, Math.trunc(form.countdown_minutes || 30))),
+    max_affected_instances:
+      form.scope_type === 'instance' ? null : form.max_affected_instances,
+    selection_order: form.scope_type === 'instance' ? null : form.selection_order,
+    excluded_instance_ids:
+      form.scope_type === 'instance' ? [] : [...form.excluded_instance_ids],
+    accelerate_collection: form.accelerate_collection,
+    block_create_on_exceed: form.block_create_on_exceed,
+    authorized_instance_ids:
+      form.scope_type === 'shared_pool' ? [...form.authorized_instance_ids] : undefined,
+    action_mode: primaryActionMode(builtTiers.value),
+  }
+}
+
+function handleSaveClick() {
+  if (isReadonly.value) return
+  validationErrors.value = []
+  if (!form.scope_id.trim()) {
+    validationErrors.value.push('请选择策略作用对象 (scope_id)')
+  }
+  if (form.scope_type === 'shared_pool' && !isAdmin.value) {
+    validationErrors.value.push('普通用户无权配置共享流量池策略')
+  }
+  if (form.auto_destroy_enabled && !hasEmergencyChannel.value) {
+    validationErrors.value.push('未检测到可用通知渠道，禁止启用自动销毁规则')
+  }
+  validationErrors.value.push(...validateTiersAscending(builtTiers.value))
+  if (validationErrors.value.length > 0) return
+
+  if (requiresDestroyConfirmation.value) {
+    dangerModalOpen.value = true
+    return
+  }
+  void commitSave(false)
+}
+
+async function commitSave(withConfirmation: boolean) {
+  saving.value = true
+  localError.value = null
+  actionFeedback.value = null
+  try {
+    const payload = buildPayload()
+    let confirmationToken: string | undefined
+    if (withConfirmation) {
+      const token = await acquireTrafficConfirmationToken({
+        action: editingRuleId.value ? 'traffic_rule.update' : 'traffic_rule.create',
+        actionLabel: '启用自动销毁流量策略',
+        resources: [],
+        params: editingRuleId.value ? { id: editingRuleId.value, body: payload } : payload,
+      })
+      if (!token) {
+        saving.value = false
+        return
+      }
+      confirmationToken = token
+    }
+
+    if (editingRuleId.value) {
+      await trafficApi.updateTrafficRule(editingRuleId.value, payload, confirmationToken)
+      actionFeedback.value = `已更新流量策略 ${editingRuleId.value}`
+    } else {
+      const created = await trafficApi.createTrafficRule(payload, confirmationToken)
+      actionFeedback.value = `已创建流量策略 ${created.id}`
+    }
+    dangerModalOpen.value = false
+    announceStatus(actionFeedback.value, 'polite')
+    await loadData()
+    resetForm()
+  } catch (err) {
+    if (err instanceof ApiError) localError.value = err
+  } finally {
+    saving.value = false
+  }
+}
+
+async function handleDeleteRule(rule: ApiSchemas['TrafficRule']) {
+  if (isReadonly.value || deletingId.value) return
+  deletingId.value = rule.id
+  localError.value = null
+  actionFeedback.value = null
+  try {
+    await trafficApi.deleteTrafficRule(rule.id)
+    actionFeedback.value = `已删除流量策略 ${rule.id}`
+    announceStatus(actionFeedback.value, 'polite')
+    if (editingRuleId.value === rule.id) resetForm()
+    await loadData()
+  } catch (err) {
+    if (err instanceof ApiError) localError.value = err
+  } finally {
+    deletingId.value = null
+  }
+}
+
+function formatTierSummary(tier: TrafficThresholdTier): string {
+  const val =
+    tier.threshold_kind === 'percent_bps'
+      ? formatBpsPercent(tier.threshold_value)
+      : formatBytesDecimal(tier.threshold_value)
+  const mode = ACTION_MODE_META[tier.action_mode].label
+  const delay =
+    tier.action_mode === 'stop_then_delay_destroy' && tier.delay_after_stop_minutes
+      ? `（停机后等 ${tier.delay_after_stop_minutes} 分钟）`
+      : ''
+  return `T${tier.tier_order}: ${val} → ${mode}${delay}`
+}
+
+onMounted(() => {
+  void loadData()
+})
+</script>
+
+<template>
+  <section class="cp-traffic-page" aria-labelledby="traffic-rules-heading">
+    <div class="cp-traffic-header">
+      <div class="cp-traffic-title-group">
+        <span class="cp-badge cp-badge-primary">NET-03 多级阈值与自动保护</span>
+        <h1 id="traffic-rules-heading">多级流量策略编辑器</h1>
+        <p class="cp-traffic-subtitle">
+          配置实例、用户与共享池多级阈值（基点 % / 绝对 bytes），默认仅开启通知提醒，自动销毁须经紧急通知渠道校验与高危二次确认。
+        </p>
+      </div>
+      <div class="cp-traffic-actions">
+        <DataFreshnessBadge :updated-at="updatedAt" />
+        <button type="button" class="cp-btn cp-btn-sm" :disabled="loading" @click="loadData">
+          刷新规则
+        </button>
+      </div>
+    </div>
+
+    <TrafficSubnav />
+
+    <ErrorBanner :error="localError" allow-retry @retry="loadData" @dismiss="localError = null" />
+
+    <div
+      v-if="actionFeedback"
+      class="cp-notice-box cp-notice-success"
+      role="status"
+      aria-live="polite"
+      data-testid="rules-action-feedback"
+    >
+      {{ actionFeedback }}
+    </div>
+
+    <!-- Existing Rules List -->
+    <div class="cp-card" data-testid="traffic-rules-list-card">
+      <div class="cp-traffic-header">
+        <h2 style="margin: 0; font-size: 16px">已配置流量策略</h2>
+        <div class="cp-row-actions">
+          <label for="rule-scope-filter" class="cp-sr-only">按作用域筛选</label>
+          <select
+            id="rule-scope-filter"
+            v-model="scopeFilter"
+            class="cp-select"
+            style="width: 170px"
+            data-testid="rule-scope-filter"
+          >
+            <option value="all">全部作用域</option>
+            <option value="instance">实例级 (instance)</option>
+            <option value="user">用户级 (user)</option>
+            <option value="shared_pool">共享池级 (shared_pool)</option>
+          </select>
+        </div>
+      </div>
+
+      <div v-if="loading" style="margin-top: 12px">
+        <div class="cp-skeleton-line" style="width: 80%; margin-bottom: 8px" />
+        <div class="cp-skeleton-line" style="width: 60%" />
+      </div>
+      <div v-else-if="filteredRules.length === 0" class="cp-empty-state">
+        暂无匹配的流量策略规则
+      </div>
+      <template v-else>
+        <div class="cp-table-wrap" style="margin-top: 12px">
+          <table class="cp-table">
+            <thead>
+              <tr>
+                <th>规则 ID / 版本</th>
+                <th>作用域</th>
+                <th>多级阈值 (Tiers)</th>
+                <th>自动销毁 / 选项</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="rule in filteredRules" :key="rule.id" :data-testid="`rule-row-${rule.id}`">
+                <td>
+                  <code>{{ rule.id }}</code>
+                  <div class="cp-field-help">v{{ rule.version }}</div>
+                </td>
+                <td>
+                  <span class="cp-badge">{{ rule.scope_type }}</span>
+                  <div class="cp-field-help"><code>{{ rule.scope_id }}</code></div>
+                </td>
+                <td>
+                  <div v-for="tier in rule.tiers" :key="tier.tier_order">
+                    {{ formatTierSummary(tier) }}
+                  </div>
+                </td>
+                <td>
+                  <span
+                    :class="rule.auto_destroy_enabled ? 'cp-badge cp-badge-danger' : 'cp-badge'"
+                  >
+                    {{ rule.auto_destroy_enabled ? `自动销毁 (${rule.countdown_minutes}m)` : '自动销毁关闭' }}
+                  </span>
+                  <div class="cp-field-help">
+                    {{ rule.accelerate_collection ? '加速采集 · ' : '' }}
+                    {{ rule.block_create_on_exceed ? '超限禁建' : '' }}
+                  </div>
+                </td>
+                <td>
+                  <span :class="rule.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
+                    {{ rule.enabled ? '已启用' : '已停用' }}
+                  </span>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <DisabledActionHint
+                      :id="`edit-rule-${rule.id}`"
+                      :disabled="isReadonly || (rule.scope_type === 'shared_pool' && !isAdmin)"
+                      :reason-code="isReadonly ? 'READONLY_OR_INSUFFICIENT_SCOPE' : undefined"
+                      :reason="
+                        !isReadonly && rule.scope_type === 'shared_pool' && !isAdmin
+                          ? '共享流量池规则仅超级管理员可修改'
+                          : undefined
+                      "
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          :data-testid="`edit-rule-btn-${rule.id}`"
+                          @click="startEditRule(rule)"
+                        >
+                          编辑
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+
+                    <DisabledActionHint
+                      :id="`del-rule-${rule.id}`"
+                      :disabled="isReadonly || (rule.scope_type === 'shared_pool' && !isAdmin)"
+                      :reason-code="isReadonly ? 'READONLY_OR_INSUFFICIENT_SCOPE' : undefined"
+                      :reason="
+                        !isReadonly && rule.scope_type === 'shared_pool' && !isAdmin
+                          ? '共享流量池规则仅超级管理员可删除'
+                          : undefined
+                      "
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :disabled="disabled || deletingId === rule.id"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          :data-testid="`delete-rule-btn-${rule.id}`"
+                          @click="handleDeleteRule(rule)"
+                        >
+                          删除
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="cp-mobile-cards" style="margin-top: 12px">
+          <div v-for="rule in filteredRules" :key="rule.id" class="cp-mobile-card">
+            <div class="cp-mobile-card-row">
+              <strong>{{ rule.scope_type }} · {{ rule.scope_id }}</strong>
+              <span :class="rule.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
+                {{ rule.enabled ? '已启用' : '已停用' }}
+              </span>
+            </div>
+            <div v-for="tier in rule.tiers" :key="tier.tier_order" class="cp-field-help">
+              {{ formatTierSummary(tier) }}
+            </div>
+            <div class="cp-row-actions">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm"
+                :disabled="isReadonly || (rule.scope_type === 'shared_pool' && !isAdmin)"
+                @click="startEditRule(rule)"
+              >
+                编辑
+              </button>
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm"
+                :disabled="isReadonly || (rule.scope_type === 'shared_pool' && !isAdmin)"
+                @click="handleDeleteRule(rule)"
+              >
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+    </div>
+
+    <!-- Rule Editor -->
+    <div class="cp-card" data-testid="traffic-rule-editor-card">
+      <div class="cp-traffic-header">
+        <div>
+          <h2 style="margin: 0; font-size: 16px">
+            {{ editingRuleId ? `编辑流量策略 (${editingRuleId})` : '新建多级流量策略' }}
+          </h2>
+          <p class="cp-field-help">
+            百分比规则采用整数交叉相乘 <code>used × 10000 ≥ (quota − reserve) × basisPoints</code>；十进制 GB/TB 与二进制 GiB/TiB 分列显示。
+          </p>
+        </div>
+        <div class="cp-row-actions">
+          <button
+            type="button"
+            class="cp-btn cp-btn-sm"
+            :disabled="isReadonly"
+            data-testid="apply-template-btn"
+            @click="applyBuiltinTemplate"
+          >
+            应用内置模板 (70/85/90/95%)
+          </button>
+          <button
+            v-if="editingRuleId"
+            type="button"
+            class="cp-btn cp-btn-sm"
+            @click="resetForm"
+          >
+            取消编辑
+          </button>
+        </div>
+      </div>
+
+      <div
+        v-if="validationErrors.length > 0"
+        class="cp-notice-box cp-notice-danger"
+        style="margin-top: 12px"
+        role="alert"
+        data-testid="rule-validation-errors"
+      >
+        <strong>校验未通过：</strong>
+        <ul style="margin: 4px 0 0; padding-left: 18px">
+          <li v-for="err in validationErrors" :key="err">{{ err }}</li>
+        </ul>
+      </div>
+
+      <div
+        v-if="hasTrapWarning"
+        class="cp-notice-box cp-notice-warning"
+        style="margin-top: 12px"
+        role="status"
+        data-testid="stop-then-destroy-trap-warning"
+      >
+        <strong>策略陷阱提示（NET-03）：</strong>
+        实例停机（<code>stop</code>）后网络流量通常不再增长，若高一级配置为「更高阈值再销毁」，可能永远无法达到触发条件！
+        建议使用「熔断停机后延迟销毁（<code>stop_then_delay_destroy</code>）」独立规则，并在停机前封存连续 3 个完整采样确认。
+      </div>
+
+      <form class="cp-form-stack" style="margin-top: 12px" @submit.prevent="handleSaveClick">
+        <div class="cp-grid-3">
+          <div class="cp-field-group">
+            <label for="rule-scope-type">策略作用域</label>
+            <select
+              id="rule-scope-type"
+              v-model="form.scope_type"
+              class="cp-select"
+              :disabled="isReadonly || Boolean(editingRuleId)"
+              data-testid="editor-scope-type"
+            >
+              <option value="instance">单实例 (instance)</option>
+              <option value="user">用户个人配额 (user)</option>
+              <option value="shared_pool" :disabled="!isAdmin">
+                AWS 共享流量池 (shared_pool){{ !isAdmin ? ' [仅超管]' : '' }}
+              </option>
+            </select>
+          </div>
+
+          <div class="cp-field-group">
+            <label for="rule-scope-id">作用目标 ID</label>
+            <select
+              v-if="scopeTargetOptions.length > 0"
+              id="rule-scope-id"
+              v-model="form.scope_id"
+              class="cp-select"
+              :disabled="isReadonly || Boolean(editingRuleId)"
+              data-testid="editor-scope-id"
+            >
+              <option value="" disabled>请选择目标</option>
+              <option v-for="opt in scopeTargetOptions" :key="opt.id" :value="opt.id">
+                {{ opt.label }}
+              </option>
+            </select>
+            <input
+              v-else
+              id="rule-scope-id"
+              v-model="form.scope_id"
+              type="text"
+              class="cp-input"
+              placeholder="输入目标 ID"
+              :disabled="isReadonly"
+            />
+          </div>
+
+          <div class="cp-field-group">
+            <label for="rule-countdown-minutes">自动销毁倒计时（分钟）</label>
+            <input
+              id="rule-countdown-minutes"
+              v-model.number="form.countdown_minutes"
+              type="number"
+              min="1"
+              max="10080"
+              class="cp-input"
+              :disabled="isReadonly"
+            />
+            <p class="cp-field-help">默认 30 分钟；支持 5 / 30 / 60 分钟或自定义（1..10080）</p>
+          </div>
+        </div>
+
+        <!-- Tiers Editor -->
+        <div class="cp-field-group">
+          <div class="cp-row-actions" style="justify-content: space-between">
+            <label>分级阈值列表（严格升序校验）</label>
+            <button
+              type="button"
+              class="cp-btn cp-btn-sm"
+              :disabled="isReadonly"
+              data-testid="add-tier-btn"
+              @click="addTier"
+            >
+              + 添加阈值级别
+            </button>
+          </div>
+
+          <div
+            v-for="(tier, idx) in form.tiers"
+            :key="idx"
+            class="cp-tier-row"
+            :data-testid="`tier-row-${idx}`"
+          >
+            <div class="cp-field-group">
+              <label>级别</label>
+              <span class="cp-badge">T{{ idx + 1 }}</span>
+            </div>
+
+            <div class="cp-field-group">
+              <label :for="`tier-kind-${idx}`">阈值类型</label>
+              <select
+                :id="`tier-kind-${idx}`"
+                v-model="tier.threshold_kind"
+                class="cp-select"
+                :disabled="isReadonly"
+              >
+                <option value="percent_bps">百分比 (基点 bps)</option>
+                <option value="absolute_bytes">绝对流量 (bytes)</option>
+              </select>
+            </div>
+
+            <div class="cp-field-group">
+              <label :for="`tier-val-${idx}`">
+                {{ tier.threshold_kind === 'percent_bps' ? '百分比 (% -> bps)' : '数值与单位' }}
+              </label>
+              <div v-if="tier.threshold_kind === 'percent_bps'" class="cp-row-actions">
+                <input
+                  :id="`tier-val-${idx}`"
+                  v-model.number="tier.percent_input"
+                  type="number"
+                  min="0.01"
+                  max="100"
+                  step="0.01"
+                  class="cp-input"
+                  style="width: 110px"
+                  :disabled="isReadonly"
+                  :data-testid="`tier-percent-input-${idx}`"
+                />
+                <span class="cp-field-help">= {{ Math.round(tier.percent_input * 100) }} bps</span>
+              </div>
+              <div v-else class="cp-row-actions">
+                <input
+                  :id="`tier-val-${idx}`"
+                  v-model.number="tier.abs_amount"
+                  type="number"
+                  min="1"
+                  step="1"
+                  class="cp-input"
+                  style="width: 100px"
+                  :disabled="isReadonly"
+                />
+                <select
+                  v-model="tier.abs_unit"
+                  class="cp-select"
+                  style="width: 90px"
+                  aria-label="绝对流量单位"
+                  :disabled="isReadonly"
+                >
+                  <option value="GB">GB (10^9)</option>
+                  <option value="TB">TB (10^12)</option>
+                  <option value="GiB">GiB (2^30)</option>
+                  <option value="TiB">TiB (2^40)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="cp-field-group">
+              <label :for="`tier-reserve-${idx}`">预留缓冲 (Bytes)</label>
+              <input
+                :id="`tier-reserve-${idx}`"
+                v-model.number="tier.reserve_bytes"
+                type="number"
+                min="0"
+                class="cp-input"
+                :disabled="isReadonly"
+              />
+            </div>
+
+            <div class="cp-field-group">
+              <label :for="`tier-action-${idx}`">触发动作</label>
+              <select
+                :id="`tier-action-${idx}`"
+                v-model="tier.action_mode"
+                class="cp-select"
+                :disabled="isReadonly"
+                :data-testid="`tier-action-select-${idx}`"
+              >
+                <option value="notify_only">仅通知告警 (notify_only)</option>
+                <option value="stop">熔断停机并通知 (stop)</option>
+                <option value="destroy_notify">销毁并通知 (destroy_notify)</option>
+                <option value="snapshot_then_destroy">快照成功后销毁 (snapshot_then_destroy)</option>
+                <option value="stop_then_delay_destroy">停机后延迟销毁 (stop_then_delay_destroy)</option>
+              </select>
+              <input
+                v-if="tier.action_mode === 'stop_then_delay_destroy'"
+                v-model.number="tier.delay_after_stop_minutes"
+                type="number"
+                min="1"
+                placeholder="停机后等待分钟"
+                aria-label="停机后延迟销毁分钟数"
+                class="cp-input"
+                :disabled="isReadonly"
+              />
+            </div>
+
+            <button
+              type="button"
+              class="cp-btn cp-btn-sm"
+              :disabled="isReadonly || form.tiers.length <= 1"
+              @click="removeTier(idx)"
+            >
+              移除
+            </button>
+          </div>
+        </div>
+
+        <!-- User / Shared Pool target scope guards -->
+        <div v-if="form.scope_type !== 'instance'" class="cp-grid-2">
+          <div class="cp-field-group">
+            <label for="rule-max-affected">单次最多影响台数</label>
+            <input
+              id="rule-max-affected"
+              v-model.number="form.max_affected_instances"
+              type="number"
+              min="1"
+              placeholder="留空不限"
+              class="cp-input"
+              :disabled="isReadonly"
+            />
+          </div>
+          <div class="cp-field-group">
+            <label for="rule-selection-order">实例动作顺序</label>
+            <select
+              id="rule-selection-order"
+              v-model="form.selection_order"
+              class="cp-select"
+              :disabled="isReadonly"
+            >
+              <option value="highest_usage">优先按用量最高 (highest_usage)</option>
+              <option value="lowest_usage">优先按用量最低 (lowest_usage)</option>
+              <option value="newest_first">最新创建优先 (newest_first)</option>
+              <option value="oldest_first">最早创建优先 (oldest_first)</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Shared pool explicit per-instance auto-destroy authorization -->
+        <div
+          v-if="form.scope_type === 'shared_pool' && isAdmin && instances.length > 0"
+          class="cp-notice-box"
+          data-testid="pool-rule-grants-box"
+        >
+          <strong>共享流量池逐实例显式自动销毁授权（默认关闭）：</strong>
+          <div class="cp-row-actions" style="margin-top: 8px">
+            <label
+              v-for="inst in instances"
+              :key="inst.id"
+              class="cp-check-label"
+              style="margin-right: 12px"
+            >
+              <input
+                type="checkbox"
+                :checked="form.authorized_instance_ids.includes(inst.id)"
+                @change="toggleArrayId(form.authorized_instance_ids, inst.id)"
+              />
+              <span>{{ inst.alias }} (gen={{ inst.generation }})</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="cp-row-actions">
+          <label class="cp-check-label">
+            <input v-model="form.enabled" type="checkbox" :disabled="isReadonly" />
+            <span>启用此策略规则</span>
+          </label>
+          <label class="cp-check-label">
+            <input v-model="form.accelerate_collection" type="checkbox" :disabled="isReadonly" />
+            <span>临近阈值缩短 300s 采集间隔</span>
+          </label>
+          <label class="cp-check-label">
+            <input v-model="form.block_create_on_exceed" type="checkbox" :disabled="isReadonly" />
+            <span>超限后限制新建实例</span>
+          </label>
+
+          <DisabledActionHint
+            id="rule-auto-destroy-toggle"
+            :disabled="isReadonly || !hasEmergencyChannel"
+            :reason-code="
+              isReadonly
+                ? 'READONLY_OR_INSUFFICIENT_SCOPE'
+                : !hasEmergencyChannel
+                  ? 'EMERGENCY_CHANNEL_MISSING'
+                  : undefined
+            "
+          >
+            <template #default="{ describedBy, title, disabled }">
+              <label class="cp-check-label" :title="title">
+                <input
+                  v-model="form.auto_destroy_enabled"
+                  type="checkbox"
+                  :disabled="disabled"
+                  :aria-describedby="describedBy"
+                  data-testid="auto-destroy-checkbox"
+                />
+                <span style="color: var(--cp-danger); font-weight: 600">
+                  启用自动销毁（需重认证与确认令牌）
+                </span>
+              </label>
+            </template>
+          </DisabledActionHint>
+        </div>
+
+        <div class="cp-row-actions">
+          <DisabledActionHint
+            id="save-traffic-rule"
+            :disabled="isReadonly"
+            reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+          >
+            <template #default="{ describedBy, title, disabled }">
+              <button
+                type="submit"
+                class="cp-btn cp-btn-primary"
+                :disabled="disabled || saving"
+                :aria-describedby="describedBy"
+                :title="title"
+                data-testid="save-rule-btn"
+              >
+                {{ saving ? '保存中...' : editingRuleId ? '保存修改' : '创建流量策略' }}
+              </button>
+            </template>
+          </DisabledActionHint>
+        </div>
+      </form>
+    </div>
+
+    <ConfirmDangerModal
+      :open="dangerModalOpen"
+      mode="high_risk"
+      title="确认启用自动销毁流量策略（高危操作）"
+      :resource-name="`${form.scope_type}:${form.scope_id}`"
+      impact-summary="启用自动销毁或销毁动作级联策略后，连续 3 个完整新采样周期确认且发出有效预告回执后，将在倒计时结束时触发不可逆云端 DeleteInstance。"
+      billing-notice="停机期间实例仍按月计费；自动销毁前需确保目标实例已解除销毁保护锁，否则将在最终复核阶段安全拦截。"
+      require-confirm-text
+      expected-confirm-text="确认启用自动销毁"
+      :loading="saving"
+      @close="dangerModalOpen = false"
+      @request-reauth="ensureTrafficReauth('高危操作 5 分钟安全重认证')"
+      @confirm="commitSave(true)"
+    />
+  </section>
+</template>

@@ -1,0 +1,41 @@
+[package]
+name = "cp-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "External providers: AES-256-GCM secrets, SSRF egress guard, AWS Lightsail/STS/CE/Billing/Budgets/Quotas/Route53, DNS & Notification adapters"
+
+[dependencies]
+cp-core.workspace = true
+
+aes-gcm.workspace = true
+async-trait.workspace = true
+aws-config.workspace = true
+aws-credential-types.workspace = true
+aws-sdk-billing.workspace = true
+aws-sdk-budgets.workspace = true
+aws-sdk-costexplorer.workspace = true
+aws-sdk-lightsail.workspace = true
+aws-sdk-route53.workspace = true
+aws-sdk-servicequotas.workspace = true
+aws-sdk-sts.workspace = true
+aws-smithy-runtime-api.workspace = true
+aws-smithy-types.workspace = true
+base64.workspace = true
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+ipnet.workspace = true
+lettre.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+zeroize.workspace = true

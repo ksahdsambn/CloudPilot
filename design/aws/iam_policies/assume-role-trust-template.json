@@ -1,0 +1,21 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllowCloudPilotSourceIdentityAssumeRole",
+      "Effect": "Allow",
+      "Principal": {
+        "AWS": "${SOURCE_PRINCIPAL_ARN}"
+      },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "${CLOUDPILOT_EXTERNAL_ID}"
+        },
+        "StringLike": {
+          "sts:RoleSessionName": "cloudpilot-*"
+        }
+      }
+    }
+  ]
+}

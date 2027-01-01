@@ -1,0 +1,13 @@
+# Optional Docker Compose override for external PostgreSQL 17
+# Usage:
+#   docker compose -f compose.yaml -f deploy/compose.external-db.yaml up -d
+# Or set in .env:
+#   COMPOSE_FILE=compose.yaml:deploy/compose.external-db.yaml
+#   CP_DATABASE_URL=postgres://cloudpilot:password@pg.example.com:5432/cloudpilot?sslmode=require
+
+services:
+  postgres:
+    profiles: ["disabled"]
+
+  cloudpilot:
+    depends_on: !reset []

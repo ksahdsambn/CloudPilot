@@ -1,0 +1,132 @@
+name: ${COMPOSE_PROJECT_NAME:-cloudpilot}
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cloudpilot}
+      POSTGRES_USER: ${POSTGRES_USER:-cloudpilot}
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+      TZ: ${TZ:-UTC}
+    secrets:
+      - db_password
+    volumes:
+      - cloudpilot_pgdata:/var/lib/postgresql/data
+    networks:
+      - cloudpilot_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+
+  cloudpilot:
+    image: ${CLOUDPILOT_IMAGE:-cloudpilot:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    user: "${CLOUDPILOT_UID:-10001}:${CLOUDPILOT_GID:-10001}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${CLOUDPILOT_BIND_HOST:-127.0.0.1}:${CLOUDPILOT_PORT:-8080}:8080"
+    environment:
+      CP_LISTEN_ADDR: ${CP_LISTEN_ADDR:-0.0.0.0:8080}
+      CP_DB_HOST: ${CP_DB_HOST:-postgres}
+      CP_DB_PORT: ${CP_DB_PORT:-5432}
+      CP_DB_NAME: ${POSTGRES_DB:-cloudpilot}
+      CP_DB_USER: ${POSTGRES_USER:-cloudpilot}
+      CP_DB_SSL_MODE: ${CP_DB_SSL_MODE:-disable}
+      CP_DB_MAX_CONNECTIONS: ${CP_DB_MAX_CONNECTIONS:-32}
+      CP_DATABASE_URL: ${CP_DATABASE_URL:-}
+      CP_MASTER_KEY_FILE: /run/secrets/master_key
+      CP_DB_PASSWORD_FILE: /run/secrets/db_password
+      CP_BACKUP_KEY_FILE: /run/secrets/backup_key
+      CP_SECRETS_DIR: /run/secrets
+      CP_STATIC_DIR: ${CP_STATIC_DIR:-/app/web/dist}
+      CP_MIGRATIONS_DIR: ${CP_MIGRATIONS_DIR:-/app/migrations}
+      CP_DATA_DIR: ${CP_DATA_DIR:-/var/lib/cloudpilot/data}
+      CP_BACKUP_DIR: ${CP_BACKUP_DIR:-/var/lib/cloudpilot/backups}
+      CP_PUBLIC_ORIGIN: ${CP_PUBLIC_ORIGIN:-http://localhost:8080}
+      CP_COOKIE_SECURE: ${CP_COOKIE_SECURE:-false}
+      CP_TRUSTED_PROXIES: ${CP_TRUSTED_PROXIES:-}
+      CP_DNS_ENABLED: ${CP_DNS_ENABLED:-false}
+      CP_NOTIFICATIONS_ENABLED: ${CP_NOTIFICATIONS_ENABLED:-false}
+      CP_BACKUP_SCHEDULE: ${CP_BACKUP_SCHEDULE:-0 2 * * *}
+      CP_BACKUP_RETENTION_COUNT: ${CP_BACKUP_RETENTION_COUNT:-7}
+      CP_AUDIT_RETENTION_DAYS: ${CP_AUDIT_RETENTION_DAYS:-365}
+      CP_METRICS_RETENTION_DAYS: ${CP_METRICS_RETENTION_DAYS:-90}
+      CP_LOG_RETENTION_DAYS: ${CP_LOG_RETENTION_DAYS:-30}
+      CP_EGRESS_ALLOWLIST: ${CP_EGRESS_ALLOWLIST:-}
+      RUST_LOG: ${RUST_LOG:-info,cloudpilot=info,tower_http=info}
+      TZ: ${TZ:-UTC}
+    secrets:
+      - master_key
+      - db_password
+      - backup_key
+    volumes:
+      - cloudpilot_data:/var/lib/cloudpilot/data
+      - cloudpilot_backups:/var/lib/cloudpilot/backups
+    networks:
+      - cloudpilot_internal
+      - cloudpilot_egress
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    stop_grace_period: ${CLOUDPILOT_STOP_GRACE_PERIOD:-35s}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  secrets-init:
+    profiles: ["init"]
+    image: ${CLOUDPILOT_IMAGE:-cloudpilot:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    user: "${CLOUDPILOT_UID:-10001}:${CLOUDPILOT_GID:-10001}"
+    entrypoint: ["cloudpilot"]
+    command: ["secrets", "init", "--dir", "/secrets"]
+    volumes:
+      - ${CLOUDPILOT_SECRETS_HOST_DIR:-./secrets}:/secrets
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: "no"
+
+secrets:
+  master_key:
+    file: ${CLOUDPILOT_MASTER_KEY_FILE:-./secrets/master_key}
+  db_password:
+    file: ${CLOUDPILOT_DB_PASSWORD_FILE:-./secrets/db_password}
+  backup_key:
+    file: ${CLOUDPILOT_BACKUP_KEY_FILE:-./secrets/backup_key}
+
+networks:
+  cloudpilot_internal:
+    name: ${CLOUDPILOT_INTERNAL_NETWORK:-cloudpilot_internal}
+    driver: bridge
+    internal: true
+  cloudpilot_egress:
+    name: ${CLOUDPILOT_EGRESS_NETWORK:-cloudpilot_egress}
+    driver: bridge
+
+volumes:
+  cloudpilot_pgdata:
+    name: ${CLOUDPILOT_PGDATA_VOLUME:-cloudpilot_pgdata}
+  cloudpilot_data:
+    name: ${CLOUDPILOT_DATA_VOLUME:-cloudpilot_data}
+  cloudpilot_backups:
+    name: ${CLOUDPILOT_BACKUP_VOLUME:-cloudpilot_backups}

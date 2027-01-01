@@ -1,0 +1,118 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cp-core",
+    "crates/cp-db",
+    "crates/cp-providers",
+    "crates/cp-domain",
+    "crates/cp-jobs",
+    "crates/cp-http",
+    "crates/cloudpilot",
+    "tests/sim",
+    "acceptance/runner",
+    "bench",
+    "tests",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+authors = ["CloudPilot Contributors"]
+
+[workspace.dependencies]
+# Internal workspace crates (strict acyclic DAG)
+cp-core = { path = "crates/cp-core" }
+cp-db = { path = "crates/cp-db" }
+cp-providers = { path = "crates/cp-providers" }
+cp-domain = { path = "crates/cp-domain" }
+cp-jobs = { path = "crates/cp-jobs" }
+cp-http = { path = "crates/cp-http" }
+cp-sim = { path = "tests/sim" }
+
+# Async runtime & traits
+tokio = { version = "1.55", features = ["full"] }
+tokio-util = { version = "0.7", features = ["rt", "time", "io-util"] }
+futures = "0.3"
+async-trait = "0.1"
+
+# Serialization, IDs, Time, Numerics, Net
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+uuid = { version = "1.30", features = ["v4", "v7", "serde"] }
+ulid = { version = "3.0", features = ["serde", "uuid"] }
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = { version = "0.10", features = ["serde"] }
+cron = "0.18"
+rust_decimal = { version = "1.43", features = ["serde-with-str"] }
+ipnet = { version = "2.12", features = ["serde"] }
+url = { version = "2.5", features = ["serde"] }
+bytes = "1.12"
+
+# Errors, Logging, Metrics
+thiserror = "2.0"
+anyhow = "1.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
+
+# HTTP Server & Client
+axum = { version = "0.8", features = ["macros"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["cors", "limit", "request-id", "set-header", "timeout", "trace"] }
+http = "1.6"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "http2", "charset"] }
+
+# PostgreSQL & Migrations (SQLx)
+sqlx = { version = "0.9", default-features = false, features = [
+    "runtime-tokio",
+    "tls-rustls-ring-webpki",
+    "postgres",
+    "macros",
+    "migrate",
+    "uuid",
+    "chrono",
+    "rust_decimal",
+    "json",
+    "ipnet",
+] }
+
+# Cryptography, Auth, Email
+aes-gcm = "0.11"
+argon2 = "0.6"
+totp-rs = "6.0"
+webauthn-rs = "0.6"
+sha2 = "0.11"
+hmac = "0.13"
+subtle = "2.6"
+zeroize = { version = "1.9", features = ["derive"] }
+rand = "0.10"
+base64 = "0.23"
+hex = "0.4"
+lettre = { version = "0.11", default-features = false, features = [
+    "smtp-transport",
+    "pool",
+    "tokio1-rustls-tls",
+    "hostname",
+    "builder",
+] }
+
+# AWS Official SDKs (Lightsail + STS + Cost/Billing/Budgets/Quotas + Route53 only)
+aws-config = "1.15"
+aws-credential-types = "1.4"
+aws-smithy-types = "1.10"
+aws-smithy-runtime-api = "1.23"
+aws-sdk-lightsail = "1.146"
+aws-sdk-sts = "1.136"
+aws-sdk-costexplorer = "1.149"
+aws-sdk-budgets = "1.140"
+aws-sdk-servicequotas = "1.130"
+aws-sdk-route53 = "1.145"
+aws-sdk-billing = "1.90"
+
+# CLI & Testing
+clap = { version = "4.6", features = ["derive", "env"] }
+tempfile = "3.27"
+proptest = "1.12"

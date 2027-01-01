@@ -1,0 +1,2361 @@
+[
+  {
+    "case_id": "CP-CF01-001",
+    "requirement_id": "CF-01",
+    "section": "1. 已确定的产品边界 / 2. CF-01",
+    "clause": "产品边界表第1行 & 执行契约: 上游固定提交核验、历史隔离与双许可证保留",
+    "preconditions": "独立缓存目录检出 imengying/CloudFuse @ 3f2c97d1385a3899900b094575c923213d20c66e；CloudPilot 工作树存在 Apache-2.0 LICENSE。",
+    "input": "上游提交 SHA、CloudPilot Git 历史、.gitmodules、docs/upstream 源码映射清单及发布镜像。",
+    "steps": [
+      "核对上游检出目录 HEAD 提交精确等于 3f2c97d1385a3899900b094575c923213d20c66e。",
+      "检查发布树无 .gitmodules 且未将上游无关工程文件与无关历史带入仓库。",
+      "检查源码映射清单逐项列出上游文件/符号、目标文件、复用方式、变更原因及对应测试。",
+      "核对源码和发布镜像内均保留 CloudPilot Apache-2.0 许可及上游 MIT 原文与版权声明。"
+    ],
+    "expected": "上游基线、源码映射清单与 Apache-2.0/MIT 许可均完整可追溯，无多余历史或 submodule。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "e08_cf01_upstream_mapping_and_licenses",
+    "evidence_type": "ci_sbom_license_scan",
+    "owner_tasks": [
+      "B12",
+      "E08"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-002",
+    "requirement_id": "CF-01",
+    "section": "2. CF-01 CloudFuse 源码复用与清理",
+    "clause": "映射表第1行: src/provider/quota.rs 套餐额度、区域修正与防重复折半",
+    "preconditions": "已从 CloudFuse 3f2c97d1 移植纯 Rust quota 函数及单元测试至 cp-domain。",
+    "input": "有效期明确的套餐数据（标准区、特殊倍率区、双栈与 IPv6-only 套餐及历史曾触发重复折半的夹具）。",
+    "steps": [
+      "运行移植的 Rust 额度计算单元测试与新旧差异回归测试。",
+      "验证区域修正仅应用一次，无重复折半误差。",
+      "验证按套餐生效日期选择正确基准额度。"
+    ],
+    "expected": "移植测试全绿；特殊区域与多有效期套餐字节额度计算精确无重复折半。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b03_cf01_quota_port_no_double_halving",
+    "evidence_type": "unit_test_log",
+    "owner_tasks": [
+      "B03"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-003",
+    "requirement_id": "CF-01",
+    "section": "2. CF-01 CloudFuse 源码复用与清理",
+    "clause": "映射表第2行: src/provider/lightsail.rs UTC 账期、小时窗口、进出配对、状态收敛与换 IP",
+    "preconditions": "已提取时间和聚合函数并适配官方 aws-sdk-lightsail 类型。",
+    "input": "同一组 Lightsail 原始指标序列与状态快照分别输入旧算法与新适配器。",
+    "steps": [
+      "运行对比测试校验 UTC 自然月账期起止、小时窗口切分与进出流量配对结果。",
+      "校验实例中间状态收敛与动态换 IP 状态判断在新旧实现上的一致性。"
+    ],
+    "expected": "相同指标与状态输入下新旧计算结果一致，文档化的修正差异均有测试夹具覆盖。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b03_cf01_lightsail_window_pairing_parity",
+    "evidence_type": "unit_test_log",
+    "owner_tasks": [
+      "B03",
+      "D07"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-004",
+    "requirement_id": "CF-01",
+    "section": "2. CF-01 CloudFuse 源码复用与清理",
+    "clause": "映射表第3行: src/scheduler/cron.rs 表达式校验、下次执行、时区、DST 与宕机恢复",
+    "preconditions": "已移植 Cron 核心调度逻辑至 cp-domain。",
+    "input": "合法/非法 5 字段 Cron 表达式、IANA 时区、DST 跳变时刻与服务宕机窗口。",
+    "steps": [
+      "验证非法 Cron 表达式被拒绝，合法表达式计算下次执行时间与基线一致。",
+      "验证新增的时区、夏令时与宕机恢复用例全部通过。"
+    ],
+    "expected": "Cron 移植与新增 DST/恢复测试 100% 通过。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b04_cf01_cron_port_dst_recovery",
+    "evidence_type": "unit_test_log",
+    "owner_tasks": [
+      "B04"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-005",
+    "requirement_id": "CF-01",
+    "section": "2. CF-01 CloudFuse 源码复用与清理",
+    "clause": "映射表第4行: collector/pools/threshold 账期历史账本扩展与跨场景验证",
+    "preconditions": "已将实例快照模型扩展为 PostgreSQL 账期历史账本。",
+    "input": "包含实例删除、同名重建、同规格双栈合并、阈值去重、熔断锁及跨用户转移的数据序列。",
+    "steps": [
+      "运行集成测试核验删机与重建不丢失历史用量、同规格双栈正确合并。",
+      "验证阈值事件去重与持久化熔断锁行为在重启后保持一致。"
+    ],
+    "expected": "历史账本完整保留删机/重建/跨用户记录，双栈合并与熔断锁逻辑正确。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d08_cf01_collector_pools_threshold_ledger",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "D07",
+      "D08",
+      "D28"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-006",
+    "requirement_id": "CF-01",
+    "section": "2. CF-01 CloudFuse 源码复用与清理",
+    "clause": "映射表第5行: jobs/db/provider 动作互斥、开机/换 IP 保护与持久化执行",
+    "preconditions": "动作互斥与保护校验已接入共用领域验证和持久化执行器。",
+    "input": "互斥任务冲突、熔断/保护开机拦截、换 IP 前预检与权限撤销后执行用例。",
+    "steps": [
+      "提交并发互斥任务、熔断期开机、受限换 IP 及中途撤权后的待执行任务。",
+      "验证执行前授权复查、幂等去重及崩溃恢复能力。"
+    ],
+    "expected": "互斥与保护规则在共用执行器统一生效，崩溃恢复不丢失且不重复执行。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c06_cf01_jobs_domain_guard_and_executor",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "C06",
+      "C12"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-007",
+    "requirement_id": "CF-01",
+    "section": "2. CF-01 CloudFuse 源码复用与清理",
+    "clause": "映射表第6行: src/scheduler/ddns.rs 与 src/dns.rs 双栈独立收敛、冲突识别与受管记录撤回",
+    "preconditions": "DDNS 业务规则已用原生 Reqwest 客户端与供应商适配器重写。",
+    "input": "双栈独立收敛夹具、CNAME/非受管冲突夹具与受管记录撤回夹具。",
+    "steps": [
+      "运行原生 DNS 业务规则测试，核对 A/AAAA 双栈独立收敛与单侧失败隔离。",
+      "验证冲突识别阻止越权覆盖，以及销毁/解绑时精确撤回受管记录。"
+    ],
+    "expected": "保留原 DNS 业务规则且原生 HTTP 适配器测试全部通过。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d10_cf01_ddns_dns_rules_native_port",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "D10",
+      "D11"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-008",
+    "requirement_id": "CF-01",
+    "section": "2. CF-01 CloudFuse 源码复用与清理",
+    "clause": "映射表第7行: src/notifier.rs 与 web/src 通知语义、数据缺口展示及动作禁用理由回归",
+    "preconditions": "通知传输层与 Vue 3 前端界面已完成重写，并迁移上游行为测试。",
+    "input": "Telegram/Bark 语义夹具、时序指标数据缺口夹具及受保护/锁态动作禁用理由夹具。",
+    "steps": [
+      "运行通知语义迁移测试，验证 Telegram/Bark 格式、转义与路由语义保持兼容。",
+      "运行前端行为测试，验证数据缺口断开展示及动作禁用理由清晰可查。"
+    ],
+    "expected": "迁移后的通知语义与前端缺口/禁用理由回归测试 100% 通过。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "e08_cf01_notifier_web_regression_port",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "D16",
+      "D17",
+      "D18",
+      "D24"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-009",
+    "requirement_id": "CF-01",
+    "section": "2. CF-01 CloudFuse 源码复用与清理",
+    "clause": "清理范围检查: 清除 Workers/Wasm/D1/Queues/Wrangler/Miniflare/Turnstile/Pages/旧认证与闲置云 SDK",
+    "preconditions": "发布代码树、Cargo.lock、前端依赖锁与发布容器镜像已生成。",
+    "input": "源码目录、直接依赖、目标构建依赖树、CI 文件、.env.example、镜像层及运行时出站监控。",
+    "steps": [
+      "扫描源码与依赖树，确认无 Workers、Wasm、D1、Queues、Cron Triggers、Wrangler、Miniflare、Turnstile、Workers Assets、Pages 部署、旧密钥/签名脚本、旧单管理员登录及第16节未实现云厂商 SDK。",
+      "检查路由表、环境变量与示例代码，确认无重复路由、死代码或废弃环境变量。"
+    ],
+    "expected": "构建目标、依赖锁与容器镜像中旧 Workers 生态和闲置计算 SDK 零残留。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b12_cf01_purge_workers_and_idle_sdks",
+    "evidence_type": "ci_sbom_license_scan",
+    "owner_tasks": [
+      "B12"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-010",
+    "requirement_id": "CF-01",
+    "section": "1. 已确定的产品边界 / 2. CF-01",
+    "clause": "可选开关反侧: 停用 Cloudflare DNS 并阻断 Cloudflare API 出站下的全链路回归",
+    "preconditions": "应用禁用 Cloudflare DNS 开关且无任何 Cloudflare 配置；网络策略阻断出站访问 Cloudflare 管理/DNS API。",
+    "input": "全套核心端到端测试（初始化、AWS 同步、建机、启停、计量、熔断、销毁、审计）。",
+    "steps": [
+      "在完全无 Cloudflare 配置且阻断 Cloudflare 出站的隔离环境中启动服务。",
+      "执行核心端到端流程并审计网络出站请求日志。"
+    ],
+    "expected": "全套核心链路顺利通过，运行期间对 Cloudflare 域名出站请求数严格为 0。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "e08_cf01_cloudflare_disabled_e2e",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "B09",
+      "D11",
+      "E08"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-CF01-011",
+    "requirement_id": "CF-01",
+    "section": "1. 已确定的产品边界 / 2. CF-01",
+    "clause": "可选开关正侧 & 清理安全边界: 启用 Cloudflare DNS 且仓库清理禁止删除线上 Cloudflare 资源",
+    "preconditions": "独立环境启用 Cloudflare DNS 开关并配置测试记录；另有历史非受管测试记录用于核对清理安全。",
+    "input": "Cloudflare A/AAAA 动态更新请求与项目清理/构建脚本执行。",
+    "steps": [
+      "在启用 Cloudflare DNS 开关的环境下验证 A/AAAA 创建、更新与受管撤回。",
+      "执行仓库清理与镜像构建检查，确认清理脚本仅作用于本地仓库与镜像且零调用 Cloudflare 删除接口。"
+    ],
+    "expected": "Cloudflare DNS 启用侧正常工作；清理流程对线上无关/历史 Cloudflare 资源零删除。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "e08_cf01_cloudflare_enabled_and_no_live_purge",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "D11",
+      "F01",
+      "F07"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-RT01-001",
+    "requirement_id": "RT-01",
+    "section": "3. RT-01 Rust 架构与数据一致性",
+    "clause": "固定工具链、7-Crate 无环 Workspace、单二进制与同源 Vue 3 前端",
+    "preconditions": "Rust 固定稳定版本与 Node 仅用于构建期；生成发布二进制与容器镜像。",
+    "input": "Cargo.toml workspace 依赖图、运行中单二进制服务及前端构建产物。",
+    "steps": [
+      "校验 7 个 crate（cp-core, cp-db, cp-providers, cp-domain, cp-jobs, cp-http, cloudpilot）依赖严格单向无环且仅启用必要 crate 特性。",
+      "在不安装 Node 的运行镜像中启动单二进制，请求前端页面、OpenAPI 类型对应接口及 Rust 计算的权限/价格/阈值/账期接口。"
+    ],
+    "expected": "Cargo 依赖无环；单二进制同源提供前端（含按需加载 ECharts）与实时 Rust 计算结果，运行态无 Node 依赖。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b01_rt01_workspace_acyclic_and_same_origin",
+    "evidence_type": "ci_sbom_license_scan",
+    "owner_tasks": [
+      "B01",
+      "B07"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-RT01-002",
+    "requirement_id": "RT-01",
+    "section": "1. 已确定的产品边界 / 3. RT-01",
+    "clause": "反假绿契约 & 本地索引查询不逐行回源、并发刷新合并与队列/预算隔离",
+    "preconditions": "模拟 AWS 慢响应（2s/次）并预置 100 台实例及聚合数据。",
+    "input": "并发请求列表、统计与总览接口的同时运行后台指标采集与高优先级保护停机任务。",
+    "steps": [
+      "采集慢响应期间并发发起列表/详情/总览查询，统计触发的云端回源调用次数。",
+      "并发触发 5 次同目标手动刷新，验证请求合并。",
+      "检查交互读延迟及保护性停机任务在独立并发预算下抢占常规采集。"
+    ],
+    "expected": "列表/统计/总览从本地索引与聚合表读取，零逐行回源；并发刷新合并；保护动作优先执行且无每实例常驻线程或请求内长阻塞等待 AWS。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b01_rt01_local_reads_coalesce_and_budget_priority",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "B01",
+      "D34"
+    ],
+    "reviewer_task": "E05",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-RT01-003",
+    "requirement_id": "RT-01",
+    "section": "3. RT-01 Rust 架构与数据一致性",
+    "clause": "SSE 任务进度推送与断线重连持久化状态恢复",
+    "preconditions": "用户提交长耗时建机/换 IP 任务并订阅 SSE 进度流。",
+    "input": "断线 5 秒期间后台推进任务两步状态，随后客户端重连。",
+    "steps": [
+      "建立 SSE 连接并记录初始事件流。",
+      "断开连接并在服务端推进任务状态后重新建立 SSE 订阅。",
+      "比对客户端最终视图与数据库任务持久化状态。"
+    ],
+    "expected": "客户端断线恢复后无缝同步最新持久化任务进度，无事件永久丢失或假卡死。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b06_rt01_sse_reconnect_state_recovery",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "B06",
+      "C13",
+      "D36"
+    ],
+    "reviewer_task": "E05",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-RT01-004",
+    "requirement_id": "RT-01",
+    "section": "3. RT-01 Rust 架构与数据一致性",
+    "clause": "时间 UTC/IANA、流量整数 bytes、定点数分币种展示与不可预测外部 ID",
+    "preconditions": "数据库写入多币种费用（USD 与 EUR）、含小数字节换算边界流量及多对象记录。",
+    "input": "API 响应中的主体/资源/任务 ID、时间戳、流量 bytes 及跨币种费用汇总。",
+    "steps": [
+      "检查所有外部 ID 非自增整数且不可预测。",
+      "核对数据库时间全部为 UTC，按用户 IANA 时区格式化显示；流量存储为整数 bytes 并标注换算依据。",
+      "核对 USD 与 EUR 金额采用定点数且分币种独立展示，禁止直接相加。"
+    ],
+    "expected": "外部 ID 不可预测；UTC/bytes/分币种定点数格式全部严格满足。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c07_rt01_time_bytes_currency_and_opaque_ids",
+    "evidence_type": "unit_test_log",
+    "owner_tasks": [
+      "B02",
+      "B03",
+      "D22"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-RT01-005",
+    "requirement_id": "RT-01",
+    "section": "3. RT-01 Rust 架构与数据一致性",
+    "clause": "核心数据约束表第1-3行: 账号去重、授权与资源分离、ARN/代次识别与墓碑历史",
+    "preconditions": "同一 AWS Account ID 接入两份不同凭据；创建后删除实例再同名重建。",
+    "input": "两份同账号凭据统计查询及删除前后数据库实例/墓碑表检查。",
+    "steps": [
+      "核对同 AWS Account ID 下两份凭据在数据库按真实 Account ID 去重并共享账号统计，用户授权表与资源表分离。",
+      "删除实例后检查数据库保留墓碑记录与归属历史。",
+      "同名重建新实例，验证云资源通过账号+区域+ARN+资源代次唯一区分新旧实体。"
+    ],
+    "expected": "同账号多凭据正确去重；删除保留墓碑与归属历史；同名新旧实例代次清晰隔离。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b02_rt01_account_dedup_tombstone_and_generation",
+    "evidence_type": "db_migration_log",
+    "owner_tasks": [
+      "B02",
+      "C04",
+      "D03"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-RT01-006",
+    "requirement_id": "RT-01",
+    "section": "3. RT-01 Rust 架构与数据一致性",
+    "clause": "核心数据约束表第4-6行: 桶/账本/任务唯一约束及应用角色只追加审计约束",
+    "preconditions": "已写入指标桶、定时/阈值任务、通知发件箱与审计日志。",
+    "input": "重复键插入测试及使用业务数据库角色执行审计表 UPDATE/DELETE。",
+    "steps": [
+      "尝试插入重复 `(generation, metric, interval, granularity)` 指标桶与重复触发键任务。",
+      "使用普通应用业务 DB 角色尝试 UPDATE 或 DELETE 审计、登录及 API 调用日志表。"
+    ],
+    "expected": "重复插入被数据库唯一约束拦截；业务角色对审计表的修改/删除被 PostgreSQL 权限拒绝（只追加有效）。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c07_rt01_unique_constraints_and_append_only_audit",
+    "evidence_type": "sql_rls_audit_log",
+    "owner_tasks": [
+      "B02",
+      "C07"
+    ],
+    "reviewer_task": "E08",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-RT01-007",
+    "requirement_id": "RT-01",
+    "section": "3. RT-01 Rust 架构与数据一致性",
+    "clause": "空库迁移、幂等重跑、两进程并发迁移、外部 PostgreSQL 与断库恢复",
+    "preconditions": "空白 PostgreSQL（含内置及外部 PostgreSQL 配置）与两个同时启动的 cloudpilot 实例。",
+    "input": "首次启动迁移、重复迁移、两进程并发启动及运行期数据库短暂断开后恢复。",
+    "steps": [
+      "空库启动验证一次性迁移建表与角色约束生效；重复启动验证幂等无错。",
+      "两进程并发启动验证迁移互斥与并发写入无半成品。",
+      "运行中切断数据库再恢复，验证服务自动重连并继续处理未完成任务。"
+    ],
+    "expected": "空库/重跑/并发/外部库迁移全部通过；断库恢复后任务正常收敛继续。",
+    "required_envs": [
+      "local",
+      "operations"
+    ],
+    "test_id": "b02_rt01_migrations_concurrent_writes_and_db_recovery",
+    "evidence_type": "db_migration_log",
+    "owner_tasks": [
+      "B02",
+      "B09",
+      "C06",
+      "F02",
+      "F03",
+      "F06"
+    ],
+    "reviewer_task": "E10",
+    "cross_module_loops": [
+      "LOOP-05"
+    ]
+  },
+  {
+    "case_id": "CP-RT01-008",
+    "requirement_id": "RT-01",
+    "section": "3. RT-01 Rust 架构与数据一致性",
+    "clause": "事务边界: 写库/预留/审计/入队同事务提交，AWS 事务外调用及云成功库失败对账",
+    "preconditions": "模拟 AWS 调用成功但紧随其后的本地数据库结果提交被强制注入失败。",
+    "input": "创建或变更请求触发云端受理后本地 DB 提交异常。",
+    "steps": [
+      "确认发起 AWS 调用前数据库事务（配额预留+审计意图+任务入队）已提交完毕（不持数据库锁等待 AWS）。",
+      "在云端返回成功后注入本地 DB 写入失败，验证系统保留预留并进入待核验状态，恢复后先只读对账云端结果再收敛状态。"
+    ],
+    "expected": "DB 事务内零云调用；局部失败保留预留无泄漏，恢复对账后数据与云端一致。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c12_rt01_out_of_tx_aws_and_partial_commit_reconcile",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "C12",
+      "C06"
+    ],
+    "reviewer_task": "E05",
+    "cross_module_loops": [
+      "LOOP-05"
+    ]
+  },
+  {
+    "case_id": "CP-ID01-001",
+    "requirement_id": "ID-01",
+    "section": "4. ID-01 登录及用户生命周期",
+    "clause": "首次初始化一次性令牌 (15m 默认 TTL)、仅本地 CLI 输出、未初始化门禁与并发竞争",
+    "preconditions": "空库首次启动 cloudpilot 服务，尚未存在超级管理员。",
+    "input": "本地命令 `cloudpilot admin bootstrap` 获取的初始化令牌、10 个并发初始化请求及过期 >15m 令牌。",
+    "steps": [
+      "未初始化前访问业务 API 与健康检查/初始化入口，确认仅开放健康检查和初始化入口。",
+      "用 10 个并发请求携带同一初始化令牌提交首位超级管理员注册。",
+      "完成后立即重放令牌与再访初始化入口；另用推进时钟超 15 分钟的令牌尝试初始化。"
+    ],
+    "expected": "并发竞争至多 1 个请求原子成功创建首位超级管理员；初始化完成后入口立即关闭；重放及超 15 分钟过期令牌均被拒绝。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c01_id01_bootstrap_15m_cli_gate_and_race",
+    "evidence_type": "concurrency_trace",
+    "owner_tasks": [
+      "C01",
+      "B09"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-01"
+    ]
+  },
+  {
+    "case_id": "CP-ID01-002",
+    "requirement_id": "ID-01",
+    "section": "1. 已确定的产品边界 / 4. ID-01",
+    "clause": "可选开关正反侧: 默认关闭公开注册 vs 单次有效邀请 (24h 默认 TTL)",
+    "preconditions": "系统已初始化；受控时钟可推进。",
+    "input": "未受邀匿名注册请求、有效邀请链接（24h）、已消费邀请重放、超 24h 过期邀请，以及（若配置项允许）开启/关闭注册开关两侧。",
+    "steps": [
+      "默认关闭状态下提交公开注册请求，验证直接拒绝。",
+      "管理员发出邀请，核对默认有效期为 24 小时且可配置；受邀者完成注册后立即重放同邀请链接。",
+      "时钟推进超 24 小时后使用未使用邀请链接注册；验证面板登录认证完全独立于 AWS 授权。"
+    ],
+    "expected": "公开注册默认关闭；邀请单次原子失效，重放与过期均被拒；面板登录不依赖 AWS 凭据。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c01_id01_registration_toggle_and_24h_invite",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C01",
+      "C10"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-ID01-003",
+    "requirement_id": "ID-01",
+    "section": "4. ID-01 登录及用户生命周期",
+    "clause": "Argon2id 口令哈希、恢复码/API 令牌摘要存储及密码重置 (15m 默认 TTL)",
+    "preconditions": "已存在测试用户账户。",
+    "input": "用户密码、恢复码、API 令牌及密码重置令牌（默认 15 分钟有效）。",
+    "steps": [
+      "直查数据库核实口令为 Argon2id 哈希，恢复码与 API 令牌仅存单向安全摘要（无明文）。",
+      "申请密码重置，测试超过 15 分钟失效；15 分钟内成功改密后立即重放同一重置令牌。"
+    ],
+    "expected": "秘密哈希规范无明文；重置令牌 15 分钟边界精确且使用后原子失效。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c01_id01_argon2_token_digests_and_15m_reset",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "C01",
+      "B05"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-ID01-004",
+    "requirement_id": "ID-01",
+    "section": "4. ID-01 登录及用户生命周期",
+    "clause": "超级管理员强制 TOTP/Passkey MFA 与一次性恢复码单次消费",
+    "preconditions": "存在超级管理员账号（支持 TOTP 与 Passkey）。",
+    "input": "未配置 MFA 尝试管理操作、TOTP 与 Passkey 登录、尝试删除最后一个 MFA 因子、使用恢复码并重放。",
+    "steps": [
+      "未启用 TOTP/Passkey 的超级管理员请求受管接口时验证被阻断直到完成 MFA 绑定。",
+      "尝试解除超级管理员仅剩的最后一个 MFA 因子。",
+      "使用一个一次性恢复码完成登录，随后再次重放同一恢复码。"
+    ],
+    "expected": "超管强制 MFA 生效且禁止移除最后一个 MFA；TOTP 与 Passkey 均可用；恢复码用后即废不可重放。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c01_id01_superadmin_mandatory_mfa_totp_passkey",
+    "evidence_type": "browser_e2e_trace",
+    "owner_tasks": [
+      "C01",
+      "C10"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-01"
+    ]
+  },
+  {
+    "case_id": "CP-ID01-005",
+    "requirement_id": "ID-01",
+    "section": "4. ID-01 登录及用户生命周期",
+    "clause": "可撤销会话、Cookie 属性、CSRF/Origin 校验、登录限速与设备强制注销",
+    "preconditions": "开启 HTTPS/可信代理测试模式。",
+    "input": "登录响应 Set-Cookie、缺失/错误 CSRF 令牌及伪造 Origin 写请求、连续错误登录尝试及设备强退。",
+    "steps": [
+      "检查登录下发 Cookie 包含 HttpOnly、Secure、SameSite 属性。",
+      "发送无效 CSRF 或跨站伪造 Origin 写请求。",
+      "连续输错密码触发登录限速；在设备列表查看会话并执行强制注销。"
+    ],
+    "expected": "Cookie 安全标志完整；CSRF/Origin 校验阻断非法请求 (403)；登录限速生效；强制注销后目标设备立即失权。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c01_id01_cookie_csrf_ratelimit_device_logout",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C01",
+      "B06",
+      "C11"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-ID01-006",
+    "requirement_id": "ID-01",
+    "section": "4. ID-01 登录及用户生命周期",
+    "clause": "5 分钟高危重新认证窗口 (<=300s 通过 vs >300s 拒绝)",
+    "preconditions": "用户/管理员已登录，受控时钟推进至距认证 301 秒。",
+    "input": "全部 7 类高危入口（修改凭据、用户授权、保护锁、自动销毁规则、手动销毁、备份恢复、读取连接凭据）。",
+    "steps": [
+      "距上次认证 301 秒时分别调用上述 7 类高危操作。",
+      "完成重新认证后，在 299 秒内重新调用全部 7 类操作。"
+    ],
+    "expected": "超过 5 分钟全部 7 类高危入口均拒绝并要求重认证；5 分钟内重认证全部放行。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c11_id01_5min_reauth_all_7_gates",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C11",
+      "C13"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-ID01-007",
+    "requirement_id": "ID-01",
+    "section": "4. ID-01 登录及用户生命周期",
+    "clause": "禁用/到期/改密/撤权即时失效级联与最后一名超级管理员保护",
+    "preconditions": "用户 A 持有活跃会话、API 令牌、SSE 订阅、排队待执行动作及运行中实例；系统中仅剩 1 名超级管理员。",
+    "input": "管理员禁用/过期/撤权用户 A 或用户改密；另尝试禁用/过期/降级唯一超级管理员。",
+    "steps": [
+      "尝试禁用、设置已过有效期或降级系统中唯一活跃超级管理员。",
+      "对用户 A 执行禁用、到期或改密后，立即复用其会话和 API 令牌请求接口，并检查 SSE 连接与队列中待执行用户任务。"
+    ],
+    "expected": "最后一名超级管理员受保护不可失效；用户 A 失效后会话与令牌立即作废、SSE 订阅被终止、未执行用户任务被取消，已有资源保留管理员安全策略与计费提醒交管理员处置。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c01_id01_revocation_cascade_and_last_admin_guard",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "C01",
+      "C02",
+      "C06",
+      "C11"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-01"
+    ]
+  },
+  {
+    "case_id": "CP-ID02-001",
+    "requirement_id": "ID-02",
+    "section": "4. ID-02 权限和所有权",
+    "clause": "能力矩阵表第1-4行: 超级管理员 / 普通用户 / 只读用户全模块权限边界",
+    "preconditions": "系统中已建超级管理员、普通用户 A（部分授权）、只读用户 R。",
+    "input": "覆盖矩阵 4 行能力的全部 UI 视图与 HTTP API（凭据/账号扫描/预算/分配、创建/启停/重启/换IP/销毁、流量/任务/日志/图表/费用、DNS/密钥/模板/快照/通知）。",
+    "steps": [
+      "以只读用户 R 身份尝试全部创建、启停、重启、换 IP、销毁及配置写入接口。",
+      "验证 R 仅见本人已有资源和本人脱敏记录，普通用户 A 仅见授权别名、允许选项与本人数据/预算，超管管理全部。"
+    ],
+    "expected": "三角色严格符合能力矩阵 4 行约束；只读用户零写操作成功。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c02_id02_3role_capability_matrix",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C02",
+      "C10",
+      "D27",
+      "D36"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-02"
+    ]
+  },
+  {
+    "case_id": "CP-ID02-002",
+    "requirement_id": "ID-02",
+    "section": "1. 已确定的产品边界 / 4. ID-02",
+    "clause": "共享模式 B: 凭据隔离、防客户端伪造归属、单实例单所有者与管理员代建审计",
+    "preconditions": "管理员持有共享 AWS 账号并授权用户 A；存在用户 B。",
+    "input": "用户 A 请求查看/下载/转发 AWS 凭据；创建请求 payload 伪造 `owner_id=B`；管理员代用户 A 创建实例。",
+    "steps": [
+      "普通用户 A 请求凭据详情/密钥下载/转发接口，验证全部 403 拒绝。",
+      "用户 A 在创建实例/快照/密钥请求体传入 `owner_id=B`，验证服务端从认证主体强制写入归属 A（或拒绝）。",
+      "管理员代建实例，验证强制要求指定受益用户且写入明确审计记录，任一时刻至多 1 个用户所有者。"
+    ],
+    "expected": "普通用户零接触共享凭据；服务端归属绑定防伪造；单实例至多一个所有者；代建留痕审计。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c02_id02_sharing_mode_b_anti_spoof_and_proxy_create",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C02",
+      "C12",
+      "D01"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-01"
+    ]
+  },
+  {
+    "case_id": "CP-ID02-003",
+    "requirement_id": "ID-02",
+    "section": "4. ID-02 权限和所有权",
+    "clause": "PostgreSQL FORCE RLS、最小权限角色分离、事务内上下文、组合外键与连接池重置",
+    "preconditions": "PostgreSQL 已完成迁移且应用连接池配置固定较小连接数（如 pool_size=1 验证复用意向）。",
+    "input": "pg_roles 权限审计、缺失上下文查询、组合外键违规插入及连接池先 A 后异常回滚/超时再复用的查询。",
+    "steps": [
+      "核查应用 DB 角色非表所有者、非 superuser 且无 BYPASSRLS，迁移/全局扫描/租户操作使用各自最小权限角色。",
+      "核查租户表启用 FORCE ROW LEVEL SECURITY 与带所属主体/账号的组合外键约束。",
+      "单连接池内先后以用户 A 执行事务并注入回滚和语句超时，随后在未重新绑定上下文或以用户 B 身份执行查询。"
+    ],
+    "expected": "缺失上下文默认拒绝（0行）；回滚与超时后连接池会话上下文已清除，零跨用户泄漏。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b02_id02_force_rls_composite_fk_and_pool_reset",
+    "evidence_type": "sql_rls_audit_log",
+    "owner_tasks": [
+      "B02",
+      "E08"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-ID02-004",
+    "requirement_id": "ID-02",
+    "section": "4. ID-02 权限和所有权",
+    "clause": "同账号 A/B 全入口隔离 (URL/请求体/计数/搜索/导出/日志/图表/SSE/关联对象) 与一致拒绝",
+    "preconditions": "同共享 AWS 账号下用户 A 拥有实例 instA、快照 snapA、密钥 keyA；用户 B 拥有 instB、snapB、keyB。",
+    "input": "A 互换 URL ID、请求体 ID、搜索关键词、导出、日志、图表、SSE 订阅及快照/磁盘/静态 IP/告警引用尝试读取或操作 B 对象；另请求不存在 ID。",
+    "steps": [
+      "逐入口测试 A 越权读取/操作 B 的实例、快照、密钥、IP、流量、账单、告警及失败详情。",
+      "对比 A 访问 B 存在资源与访问随机不存在 UUID 的响应状态码与响应体结构。",
+      "检查模拟器记录，确认全过程越权触发的云调用数为 0。"
+    ],
+    "expected": "对方数据零泄漏；越权与不存在返回一致响应（无枚举预言机）；越权云调用为 0。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "e01_id02_ab_full_surface_isolation_and_consistent_404",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C02",
+      "D36",
+      "E01"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-01"
+    ]
+  },
+  {
+    "case_id": "CP-ID02-005",
+    "requirement_id": "ID-02",
+    "section": "4. ID-02 权限和所有权",
+    "clause": "批量混入越权对象整批拒绝、动作白名单 (默认无权) 与撤权后排队任务拦截",
+    "preconditions": "用户 A 拥有 instA 无权访问 instB；用户 C 仅获账号可见但动作白名单为空。",
+    "input": "A 提交包含 `[instA, instB]` 的批量启停/销毁；C 尝试创建/开机；A 排队任务后管理员撤销 A 授权。",
+    "steps": [
+      "A 提交混入 instB 的批量请求，验证入队前整批拒绝且 instA 也未入队执行。",
+      "C 在动作白名单为空时提交任意云动作请求，验证默认拒绝。",
+      "A 排队变更任务后管理员撤销 A 对该账号授权，推进执行器执行该任务。"
+    ],
+    "expected": "批量混入越权整批拒绝且零云端动作；白名单默认无权；撤权后已排队任务在执行前复查拒绝。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "e01_id02_batch_reject_whitelist_and_queued_revoke",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "C02",
+      "C12",
+      "D02"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-01"
+    ]
+  },
+  {
+    "case_id": "CP-ID02-006",
+    "requirement_id": "ID-02",
+    "section": "4. ID-02 权限和所有权",
+    "clause": "跨用户资源转移: 依赖预览、默认干净重建、保留原资源隔离门禁、任务/DNS/账本切分",
+    "preconditions": "用户 A 拥有运行中实例（含排程、待销毁任务、DDNS、SSH 密钥、快照、磁盘及当月用量）。",
+    "input": "超管向用户 B 转移：1) 未完成清理与撤权尝试直接保留原资源交接；2) 默认干净重建交接；3) 确认清理与全撤权后保留原资源交接。",
+    "steps": [
+      "调用转移预览查看受影响排程、DNS、SSH/关联资源、B 配额校验与账本切分点。",
+      "无法证明旧访问撤销与数据隔离时提交保留原资源交接，验证被阻断。",
+      "执行默认干净重建交接，验证旧任务冻结取消、旧 DNS 撤回、旧盘/快照/密钥/日志留原归属 A、B 配额校验与新机创建、历史用量留在 A 归属期间。"
+    ],
+    "expected": "无法证明隔离时强制阻止交接；成功交接后旧用户失权、旧任务不触发、账本切分精确可审计。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d31_id02_resource_transfer_preview_clean_rebuild_and_block",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "C02",
+      "D31",
+      "D35"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-ID02-007",
+    "requirement_id": "ID-02",
+    "section": "4. ID-02 权限和所有权",
+    "clause": "系统生成唯一云名称、防自定义脚本/角色提权、私网不可隔离边界说明与主机防火墙模板",
+    "preconditions": "同账号用户 A 与 B 均创建显示别名 'app'；部署创建页与安全说明文档；生成受管镜像。",
+    "input": "同名创建请求、创建页与文档核查、主机防火墙模板规则及恶意启动脚本探测面板凭据。",
+    "steps": [
+      "A 与 B 同名创建 'app'，核查实际 AWS 实例名唯一无冲突且互相不可见。",
+      "核查创建页与手册明确告知 Lightsail 公网防火墙无法过滤同账号同区私网流量，且不承诺用户拥有主机 root 时面板能强制维持主机规则。",
+      "核查受管镜像主机防火墙模板默认拒绝来自其他实例的非必要私网入站，且面板/DB/管理凭据绝不注入租户实例。"
+    ],
+    "expected": "云名称隔离防碰撞；私网边界说明与默认拒私网模板就绪；无凭据暴露或面板外管理提权通道。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d05_id02_cloud_naming_private_net_notice_and_no_cred_exposure",
+    "evidence_type": "browser_e2e_trace",
+    "owner_tasks": [
+      "D01",
+      "D05",
+      "D23",
+      "D35"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-01",
+      "LOOP-02"
+    ]
+  },
+  {
+    "case_id": "CP-ID02-008",
+    "requirement_id": "ID-02",
+    "section": "4. ID-02 权限和所有权",
+    "clause": "普通用户禁止绕过管理员策略 (仅可收紧预算/保护上限) 与备份恢复未知撤权冻结",
+    "preconditions": "管理员已为实例配置安全流量上限与保护锁；另有模拟恢复旧备份时存在无法确认的撤权记录。",
+    "input": "普通用户尝试调高个人阈值超过管理员上限/改名绕过；管理员触发备份恢复。",
+    "steps": [
+      "普通用户 A 尝试将个人流量上限设为高于管理员设定上限、或试图停用采集/改名绕过。",
+      "测试普通用户可成功收紧（调低于管理员上限）预算。",
+      "模拟从旧备份恢复时存在无法确认的撤权记录，验证系统先冻结相关授权防止复活旧权限。"
+    ],
+    "expected": "用户仅可收紧不可放宽管理员策略；恢复旧备份不复活不可确认的已撤销授权。",
+    "required_envs": [
+      "local",
+      "operations"
+    ],
+    "test_id": "c02_id02_tighten_only_and_restore_freeze_revoked",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "C02",
+      "C09",
+      "D28",
+      "F02",
+      "F03",
+      "F06"
+    ],
+    "reviewer_task": "E10",
+    "cross_module_loops": [
+      "LOOP-05"
+    ]
+  },
+  {
+    "case_id": "CP-ID03-001",
+    "requirement_id": "ID-03",
+    "section": "4. ID-03 用户配额",
+    "clause": "14项用户配额维度校验、已用/预留/剩余/重置时间展示与统一校验路径",
+    "preconditions": "为用户 A 配置账号、区域、套餐、镜像、台数、日创建、月流量、月费用预算、单机限价、日换 IP、DDNS 数、销毁权、自动销毁权与使用期限。",
+    "input": "分别从直接创建、模板创建、快照恢复与批量创建路径提交超越各单项限制的请求。",
+    "steps": [
+      "验证前端与 API 准确展示每项维度的已用、预留、剩余与重置时间。",
+      "逐项触发超账号、超区、超套餐、超镜像、超台数、超日创建、超月流量、超单机限价、超日换 IP、超 DDNS、无销毁权、无自动销毁权及账号过期请求。"
+    ],
+    "expected": "全部 14 项限制在统一路径下精确拦截并返回具体超限原因，无旁路。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c03_id03_14_dimensions_unified_quota_path",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C03",
+      "C10",
+      "D01",
+      "D06"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-ID03-002",
+    "requirement_id": "ID-03",
+    "section": "4. ID-03 用户配额",
+    "clause": "剩余 1 台名额时 20 路并发创建事务预留、部分失败释放与未知结果保留",
+    "preconditions": "用户 A 剩余可用存量名额严格为 1 台。",
+    "input": "20 个并发创建请求（含混入超区/超价请求）；以及批量 2 台请求中 1 台确认失败、1 台响应未知。",
+    "steps": [
+      "同时并发发起 20 次创建请求，统计成功预留与云端创建数量。",
+      "执行 2 台批量创建并注入第 1 台明确失败、第 2 台云端受理结果未知。"
+    ],
+    "expected": "20 路并发至多成功预留并创建 1 台（零超配）；确认失败仅释放失败部分，结果未知保留预留交由对账回收。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c03_id03_20_concurrent_1_slot_and_unknown_retain",
+    "evidence_type": "concurrency_trace",
+    "owner_tasks": [
+      "C03",
+      "C12"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-05"
+    ]
+  },
+  {
+    "case_id": "CP-ID03-003",
+    "requirement_id": "ID-03",
+    "section": "4. ID-03 用户配额",
+    "clause": "停机占名额、删机释放存量但日次数不退还及 UTC 零点/月界重置",
+    "preconditions": "受控时钟设为 UTC 23:59:45；用户 A 日创建上限 2 台、存量上限 2 台。",
+    "input": "创建 2 台后停机 1 台、确认删除 1 台，分别在 UTC 23:59:55 与 00:00:05 尝试创建；随后推进跨 UTC 月界。",
+    "steps": [
+      "停机 1 台后检查其仍占用 1 个存量名额。",
+      "确认删除第 2 台后，核对存量名额释放 1 个，但当日已用创建次数仍为 2（不退还），23:59:55 创建被拒。",
+      "时钟跨过 UTC 00:00:05 验证日限制重置允许新建；跨过 UTC 月界验证月流量限额重置。"
+    ],
+    "expected": "停机占名额、删机仅释存量不退日次数、UTC 零点与月界重置全部精准无误。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c03_id03_slot_lifecycle_and_utc_day_month_reset",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "C03",
+      "B08"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-ID03-004",
+    "requirement_id": "ID-03",
+    "section": "4. ID-03 用户配额",
+    "clause": "分币种费用预算核验、已入账费用防重复扣减与延迟账单/已承诺预计费用分开展示",
+    "preconditions": "用户 A 设定 USD 月预算 $20；当月已入账账单包含该运行中实例的 $5 费用，另有尚未出账的 $10 预计费用。",
+    "input": "新增 $6 USD 实例请求，以及另一 EUR 币种配置查询。",
+    "steps": [
+      "校验预算扣减已入账相同费用后不再重复扣减，准确剩余 $5 可用预算。",
+      "提交新增 $6 实例请求，验证超预算拒绝并给出具体原因。",
+      "核查面板明确分开展示延迟的 AWS 账单与已承诺预计费用，且不同币种不混合计算。"
+    ],
+    "expected": "无重复扣款且币种严格隔离；超预算准确拒绝；延迟账单与预计费用独立呈现。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d22_id03_currency_budget_dedup_and_committed_spend",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "C03",
+      "D22",
+      "D31"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-06"
+    ]
+  },
+  {
+    "case_id": "CP-AWS01-001",
+    "requirement_id": "AWS-01",
+    "section": "5. AWS-01 两种凭据",
+    "clause": "Access Key 模式: GetCallerIdentity 核验、脱敏展示、分模块权限状态与只读连接测试",
+    "preconditions": "准备测试用 Access Key ID + Secret Access Key（真实/模拟）。",
+    "input": "录入并执行测试连接，以及故意缺失部分 IAM 权限（如缺少 Billing）的凭据测试。",
+    "steps": [
+      "管理员录入 Access Key，执行只读连接测试。",
+      "核对返回脱敏标识、实际 Account ID、有效状态以及按发现/监控/创建/启停/删除/网络/DNS/账单分类的权限状态（已验证/缺失/尚未验证）。",
+      "检查模拟器/AWS CloudTrail 确认测试过程只读无变更。"
+    ],
+    "expected": "Access Key 身份核验与分模块权限矩阵准确，密钥脱敏展示且连接测试严格只读。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "c04_aws01_access_key_identity_and_perm_matrix",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "C04",
+      "C10",
+      "F01"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-01"
+    ]
+  },
+  {
+    "case_id": "CP-AWS01-002",
+    "requirement_id": "AWS-01",
+    "section": "5. AWS-01 两种凭据",
+    "clause": "Access Key 轮换: 先验证新身份，Account ID 不匹配拒绝覆盖",
+    "preconditions": "系统已保存属于账号 111122223333 的 Access Key K1。",
+    "input": "同账号新凭据 K2 与另一账号 444455556666 凭据 K_other。",
+    "steps": [
+      "使用 K_other 执行轮换覆盖 K1。",
+      "使用同账号 K2 执行轮换覆盖 K1。"
+    ],
+    "expected": "K_other 因 Account ID 不匹配被拒绝覆盖，K1 保持完整；K2 验证身份匹配后平滑轮换成功。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c04_aws01_access_key_rotation_account_match_guard",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C04"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-AWS01-003",
+    "requirement_id": "AWS-01",
+    "section": "5. AWS-01 两种凭据",
+    "clause": "STS AssumeRole 模式: External ID 校验、缓存版本隔离、到期前合并刷新与禁止回退源身份",
+    "preconditions": "配置目标 Role ARN、高权限源凭据、正确/错误 External ID 与会话名/时长。",
+    "input": "错误 External ID、临近过期并发 20 请求刷新、以及 STS AssumeRole 拒绝或超时。",
+    "steps": [
+      "正确 External ID 连接通过 GetCallerIdentity 验证归属目标账号。",
+      "输入错误 External ID 执行测试，验证明确拒绝。",
+      "临时会话临近到期时并发发起 20 个调用，检查是否合并为 1 次 STS AssumeRole 刷新且按身份与角色版本隔离缓存。",
+      "阻断 STS AssumeRole 后触发调用，验证退避并告警，绝对禁止回退到权限更大的源凭据调用。"
+    ],
+    "expected": "External ID 校验有效；刷新并发合并且隔离；AssumeRole 失败时零回退源身份调用。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "c04_aws01_assume_role_cache_coalesce_and_no_fallback",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "C04",
+      "F01"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": [
+      "LOOP-01"
+    ]
+  },
+  {
+    "case_id": "CP-AWS01-004",
+    "requirement_id": "AWS-01",
+    "section": "5. AWS-01 两种凭据",
+    "clause": "凭据停用销毁缓存/阻断新调用/在途标记待核验与删除依赖检查",
+    "preconditions": "凭据下存在活跃缓存 STS 会话、关联实例及 1 笔已提交云端的在途变更。",
+    "input": "停用凭据与存在关联依赖时删除凭据。",
+    "steps": [
+      "停用凭据后校验内存缓存会话已被销毁，新动作被立即拒绝。",
+      "检查已提交云端的在途变更标记为待核验并产生管理员告警与计费提示。",
+      "存在关联实例或依赖时尝试删除该凭据绑定。"
+    ],
+    "expected": "停用后新调用归零且在途动作告警待核验；未解除依赖前阻止删除凭据。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c04_aws01_cred_disable_purge_cache_and_delete_guard",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "C04",
+      "C06"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-AWS01-005",
+    "requirement_id": "AWS-01",
+    "section": "5. AWS-01 两种凭据",
+    "clause": "最小权限 IAM 策略文档/表、Rust 服务端过滤及自动销毁资源级约束门禁",
+    "preconditions": "文档与接口策略包含 Access Key 与 AssumeRole 最小权限 IAM JSON、信任策略与权限映射表。",
+    "input": "未限定目标 ARN/受管命名空间写权限的宽松角色与严格受限角色。",
+    "steps": [
+      "检查交付的最小权限 IAM JSON、信任策略与 动作->API->资源类型->IAM权限->拒绝行为 表。",
+      "验证列举类 AWS 接口在 Rust 服务端完成租户过滤，不向普通用户透传原始 AWS 响应。",
+      "接入无法保证目标资源级约束或受管命名空间独占的账号配置时尝试启用自动销毁。"
+    ],
+    "expected": "IAM 权限分离完整，原始响应零透传；无法保证目标约束时自动禁用对应目标的自动销毁并说明缺失条件。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c04_aws01_iam_docs_server_filter_and_autodestroy_gate",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C04",
+      "D30",
+      "E12"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-AWS01-006",
+    "requirement_id": "AWS-01",
+    "section": "5. AWS-01 两种凭据",
+    "clause": "AES-256-GCM 秘密加密 (独立 Nonce、对象/版本 AAD 绑定)、Docker Secret 主密钥轮换与缺失失败关闭",
+    "preconditions": "通过 Docker Secret 文件挂载主密钥 v1；写入云凭据、DNS 令牌与通知密钥。",
+    "input": "同明文两次加密对比、跨对象密文替换（AAD 篡改）、v1->v2 密钥轮换、临时 STS 会话落盘检查及移除主密钥。",
+    "steps": [
+      "校验相同明文每次生成独立 nonce 且临时 STS 凭据仅存内存不落盘。",
+      "修改数据库记录的对象 ID/版本号或跨行拷贝密文后尝试解密。",
+      "执行版本化主密钥轮换 v1->v2，核对现有秘密可恢复；最后移除主密钥文件后尝试调用相关业务。"
+    ],
+    "expected": "AAD 绑定拦截密文篡改；主密钥轮换可恢复；密钥缺失或解密失败时系统拒绝动作并告警（失败关闭）。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "b05_aws01_aes256gcm_aad_rotation_and_fail_closed",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "B05",
+      "C04"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-AWS02-001",
+    "requirement_id": "AWS-02",
+    "section": "5. AWS-02 区域同步、服务配额与认领",
+    "clause": "保存账号自动发现区域/可用区、受控并发分页遍历 GetInstances、30m 默认增量与全量核验",
+    "preconditions": "测试账号在至少 2 个区域存在跨多页的实例、IPv4/IPv6、静态地址、状态、套餐、镜像、标签与配额。",
+    "input": "新建账号触发首次扫描、手动同步及到达默认 30 分钟增量对账间隔（可配置）。",
+    "steps": [
+      "保存账号后观察自动获取支持 Lightsail 区域与可用区，并在受控并发下遍历 GetInstances 所有分页。",
+      "核对面板显示各区域进度、最后成功时间及同步后的完整字段。",
+      "验证手动刷新与默认 30 分钟增量对账及定期全量核验正常完成。"
+    ],
+    "expected": "多区分页同步无重无漏，进度与最后成功时间清晰，手动与定时对账均生效。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "c05_aws02_multiregion_paginated_sync_and_30m_reconcile",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "C05",
+      "C10",
+      "F01"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-AWS02-002",
+    "requirement_id": "AWS-02",
+    "section": "5. AWS-02 区域同步、服务配额与认领",
+    "clause": "未分配资源管理员隔离认领、受管标签写入与外部改标签不改变所有权",
+    "preconditions": "账号存在历史面板外实例 pre_inst 及用户 A 创建的实例 instA（含 ManagedBy/OwnerID/ResourceID 标签）。",
+    "input": "普通用户 A/B 查看列表、外部篡改 instA 的 OwnerID 标签为 B 后同步、管理员认领 pre_inst 分配给 B。",
+    "steps": [
+      "认领前以 A 与 B 查询实例与未分配列表，确认 pre_inst 仅管理员可见。",
+      "在云端修改 instA 的 OwnerID 标签为 user_B 后运行同步对账。",
+      "管理员将 pre_inst 认领并分配给 B。"
+    ],
+    "expected": "认领前普通用户不可见；外部修改标签不改变数据库所有权（A 仍拥有 instA）；认领分配后 B 获得 pre_inst 访问权。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c05_aws02_unassigned_list_and_db_authoritative_tags",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "C05",
+      "C02",
+      "C10"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-AWS02-003",
+    "requirement_id": "AWS-02",
+    "section": "5. AWS-02 区域同步、服务配额与认领",
+    "clause": "扫描缺项二阶段复核与权限不足/限流/区域故障禁止批量删除或清账",
+    "preconditions": "区域 R1、R2 各有已同步实例与账本；注入 R2 AccessDenied/Throttling 故障，并使 R1 某实例短暂缺席分页列表。",
+    "input": "故障区域同步响应与缺项实例复核流程。",
+    "steps": [
+      "R2 同步失败时验证原实例与历史账本完整保留，显示失败原因与手动重试入口。",
+      "R1 列表漏项时验证系统先标记'疑似缺失'，完成全区分页并按实例单独复核确认不存在后再归档。"
+    ],
+    "expected": "区域故障、限流或权限不足零误删零清账；二阶段复核避免短暂分页缺漏误归档。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c05_aws02_suspected_missing_and_region_fault_safety",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "C05",
+      "B08"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-AWS02-004",
+    "requirement_id": "AWS-02",
+    "section": "5. AWS-02 区域同步、服务配额与认领",
+    "clause": "服务配额展示 (含未知标注)、创建前用户+云端双重校验与 AWS 错误/Request ID 保留",
+    "preconditions": "区域 R1 服务配额可读且接近上限，区域 R2 服务配额查询无权限（不可获取）。",
+    "input": "R1 超云端配额但未超用户配额创建请求、R2 配额展示检查及触发 AWS 创建报错。",
+    "steps": [
+      "检查账号别名/分组/标签/启停管理及 R1/R2 区域可用性展示，验证 R2 不可读配额标注'未知'。",
+      "在 R1 发起超出云服务配额的创建请求，验证创建前即拦截或拒绝。",
+      "触发云端拒绝后核查故障详情保留原始 AWS 错误信息与 Request ID。"
+    ],
+    "expected": "双层配额校验生效；不可读服务配额显式标为未知；AWS 错误与 Request ID 完整留痕。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c05_aws02_service_quotas_dual_preflight_and_req_id",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "C05",
+      "D01",
+      "C07"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-AWS02-005",
+    "requirement_id": "AWS-02",
+    "section": "1. 已确定的产品边界 / 5. AWS-02",
+    "clause": "执行契约第3条: 服务商限制阻塞时记录可复现证据/受影响编号/处置方案并维持阻塞，禁止估算替代",
+    "preconditions": "某服务商权限/能力受限场景（如测试账号缺乏特定 Service Quotas 或 Billing 权限）。",
+    "input": "服务商拒绝/限权响应与验收报告输出。",
+    "steps": [
+      "在缺乏对应云服务商权限或能力限制时运行关联检查。",
+      "检查验收记录与界面状态，确认记录可复现证据、受影响需求编号与处置方案且保持阻塞（BLOCKED），不得以估算值替代已核实结果或自行删减范围。"
+    ],
+    "expected": "受限项保持 BLOCKED 并输出完整证据、受影响编号与处置方案，无估算伪造通过。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "e01_aws02_provider_limit_blocked_no_estimate_sub",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "C05",
+      "B10",
+      "F01"
+    ],
+    "reviewer_task": "E01",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-VM01-001",
+    "requirement_id": "VM-01",
+    "section": "6. VM-01 创建与模板",
+    "clause": "创建表单平台能力适配、套餐价格来源/币种/时间展示、预览与价格不可用硬上限阻断",
+    "preconditions": "已配置授权账号与目录数据，含正常有价套餐与模拟价格缺失套餐。",
+    "input": "切换 Linux/Windows 表单、创建前预览请求及受硬性价格上限用户提交无价格套餐。",
+    "steps": [
+      "核查表单涵盖账号/区/AZ/OS/镜像/套餐/网络类型/SSH密钥/脚本/别名/数量/标签/防火墙/DDNS/规则/排程/到期，并按 Linux/Windows 显示适用字段。",
+      "查看套餐 CPU/内存/磁盘/流量/价格来源/币种/更新时间及创建前预览。",
+      "受硬性价格上限约束的用户选择价格不可用套餐提交创建。"
+    ],
+    "expected": "字段按平台能力正确适配，价格元数据完整；受硬性价格上限约束且价格不可用时明确提示并阻止提交。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d01_vm01_form_capabilities_preview_and_price_cap_block",
+    "evidence_type": "browser_e2e_trace",
+    "owner_tasks": [
+      "D01",
+      "D23",
+      "D35"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-VM01-002",
+    "requirement_id": "VM-01",
+    "section": "6. VM-01 创建与模板",
+    "clause": "模板保存/复制/编辑/版本化/授权、应用重校验与敏感启动脚本加密脱敏",
+    "preconditions": "用户创建含敏感密钥启动脚本的模板 v1 并升级为 v2。",
+    "input": "模板 CRUD、撤销目标区域授权后应用模板及检查数据库/审计日志。",
+    "steps": [
+      "验证模板支持保存、复制、编辑、版本化及授权，库内敏感启动脚本加密存储，日志仅记录模板版本与摘要。",
+      "撤销模板目标区域授权或缩减配额后尝试应用模板创建。"
+    ],
+    "expected": "应用模板时重新验证当前授权、区域可用性与配额，失效拒绝；脚本明文不落日志与明文表。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d01_vm01_template_version_recheck_and_script_encryption",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "D01",
+      "B05",
+      "C07"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-VM01-003",
+    "requirement_id": "VM-01",
+    "section": "6. VM-01 创建与模板",
+    "clause": "批量/分组 CreateInstances、逐台计划、局部配置失败单项重试与提交超时对账",
+    "preconditions": "批量创建 3 台实例并配置网络/SSH/DNS/监控/策略绑定。",
+    "input": "第 2 台云端建机成功后在 DNS/防火墙配置步注入失败；另有一次 CreateInstances 网络超时未知。",
+    "steps": [
+      "检查创建前持久化的逐台计划、确定性唯一云名称与标签。",
+      "观察第 2 台保留已建云资源、展现可修复状态与计费提醒，并仅对其失败步骤执行单项重试。",
+      "在 CreateInstances 超时未知时，验证系统按逐台计划核验云端实际结果再收敛。"
+    ],
+    "expected": "局部失败可单项重试且不重复建机；超时按逐台计划核验，实际数量与配额预留一致。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d01_vm01_batch_create_partial_retry_and_timeout_verify",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D01",
+      "D32",
+      "F01",
+      "F07"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": [
+      "LOOP-01",
+      "LOOP-05"
+    ]
+  },
+  {
+    "case_id": "CP-VM01-004",
+    "requirement_id": "VM-01",
+    "section": "6. VM-01 创建与模板",
+    "clause": "Linux 连接命令与 Windows RDP 处理 (未就绪等待重试 / 自有密钥密文交付 / 明文 5m 重认证单次展示)",
+    "preconditions": "存在新建 Linux 实例、默认托管密钥 Windows 实例与自有密钥 Windows 实例。",
+    "input": "Linux 连接信息、Windows PasswordNotReady 轮询、自有密钥 passwordData 与明文查看请求（>5m 与 <=5m + 二次读取）。",
+    "steps": [
+      "核查 Linux 提供准确 SSH 连接命令。",
+      "Windows 口令未就绪时显示等待状态并有界重试至就绪。",
+      "自有密钥 Windows 实例验证仅交付加密 passwordData 与本地解密说明，私钥留用户端。",
+      "允许明文获取时验证需 5 分钟内重认证、响应禁缓存、单次展示（二次访问不返回）且不入日志。"
+    ],
+    "expected": "Linux/Windows 连接与密钥保护规则全部满足，明文密码受重认证、单次、禁缓存与零日志保护。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d04_vm01_linux_ssh_and_windows_rdp_security",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "D04",
+      "C11",
+      "D23"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-VM02-001",
+    "requirement_id": "VM-02",
+    "section": "6. VM-02 实例列表、动作和批量",
+    "clause": "多维度筛选排序分页、详情字段完整及 RebootInstance 与停启分离",
+    "preconditions": "账号下存在跨区域、多状态、带标签、有流量和到期的多台实例。",
+    "input": "组合筛选/排序/分页请求、详情页请求、RebootInstance 操作与 Stop+Start 操作。",
+    "steps": [
+      "通过面板和 Open API 按账号别名、区域、名称、IP、标签、状态、流量、到期时间筛选排序分页。",
+      "核查详情页展示资源标识、配置、用量、地址、最近同步、保护状态、任务与审计。",
+      "分别执行 RebootInstance 重启与 Stop 后 Start，验证入口分开且对应 AWS API 正确。"
+    ],
+    "expected": "列表筛选详情与实际状态一致；重启与停启分离呈现且各自只调用对应云接口。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d02_vm02_filter_detail_and_reboot_vs_stop_start",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D02",
+      "D23",
+      "F01"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": [
+      "LOOP-02"
+    ]
+  },
+  {
+    "case_id": "CP-VM02-002",
+    "requirement_id": "VM-02",
+    "section": "6. VM-02 实例列表、动作和批量",
+    "clause": "批量动作预览、高风险目标数量确认、逐台进度、取消未开始、仅重试失败与脱敏导出",
+    "preconditions": "选择 4 台实例（含 1 台不可执行与 3 台可执行）触发批量启停/快照/应用策略/销毁。",
+    "input": "批量预览、未确认高风险提交、合法提交（第 2 台失败、第 3 台未开始取消）及导出。",
+    "steps": [
+      "预览检查返回目标、数量、影响与不可执行原因；高风险批量动作未确认目标数量时被拒。",
+      "执行后检查返回批次 ID 与逐台进度，取消未开始第 3 台，仅重试失败第 2 台。",
+      "导出批次结果检查已脱敏。"
+    ],
+    "expected": "成功项不重复执行，未开始项取消有效，仅失败项重试，导出结果无敏感凭据泄漏。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d02_vm02_batch_preview_confirm_cancel_retry_export",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "D02",
+      "D23",
+      "D35"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-VM02-003",
+    "requirement_id": "VM-02",
+    "section": "6. VM-02 实例列表、动作和批量",
+    "clause": "同目标动作串行化与双击/重复重放仅产生一次有效操作",
+    "preconditions": "实例 instA 处于运行态。",
+    "input": "同幂等键连续重放 5 次动作请求，以及并发对 instA 发起两个不同变更动作。",
+    "steps": [
+      "连击/重放相同幂等键与参数的开机/重启请求 5 次。",
+      "并发提交针对 instA 的两个变更请求（如重启与换 IP）。"
+    ],
+    "expected": "重复重放仅产生 1 次有效云端调用；同目标并发变更严格串行/互斥，无并发竞态。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d02_vm02_target_mutex_and_replay_dedup",
+    "evidence_type": "concurrency_trace",
+    "owner_tasks": [
+      "D02",
+      "C06",
+      "C12"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-VM03-001",
+    "requirement_id": "VM-03",
+    "section": "6. VM-03 移除、销毁和保护",
+    "clause": "动作表第1行: 移除监控 (仅管理员、保留云机/归属/历史、预览 DNS 处理、排除扫描)",
+    "preconditions": "用户 A 实例 instA 已接入监控、DDNS 与自动策略。",
+    "input": "普通用户尝试移除监控，随后管理员预览确认移除监控并运行区域同步扫描。",
+    "steps": [
+      "验证普通用户 A 触发移除监控返回 403。",
+      "管理员预览将解除的保护及受管 DNS 处理后确认移除监控。",
+      "核查 AWS 云实例继续运行、面板保留归属/历史用量/费用提示、自动策略停用且后续同步不自动重新接管（需显式重新接管）。"
+    ],
+    "expected": "移除监控仅管理员可用，云实例存活，历史与归属保留，自动策略停止且扫描排除生效。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d03_vm03_remove_monitoring_admin_only_and_preserve",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "D03",
+      "C02",
+      "D35"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-VM03-002",
+    "requirement_id": "VM-03",
+    "section": "6. VM-03 移除、销毁和保护",
+    "clause": "动作表第3行 & 可选开关正反侧: 销毁保护默认启用、阻断销毁与授权重认证解除后放行",
+    "preconditions": "新创建或新接管实例 instA。",
+    "input": "保护开关 ON 态下尝试手动/批量/自动销毁；无解保权用户尝试解保；授权用户 5 分钟内重认证关闭保护后再销毁。",
+    "steps": [
+      "核实新资源默认销毁保护为开启状态 (ON)。",
+      "保护开启时分别测试手动、批量与自动销毁，验证全部被阻断。",
+      "无单独解保权限用户解保被拒；有权限用户经 5 分钟重认证解除保护并审计后验证可推进销毁。"
+    ],
+    "expected": "默认开启保护锁；保护开启阻断所有销毁路径；解除需单独授权+重认证+审计；开关两侧均验证通过。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d03_vm03_delete_protection_toggle_both_sides",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "D03",
+      "C11",
+      "D30"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-04"
+    ]
+  },
+  {
+    "case_id": "CP-VM03-003",
+    "requirement_id": "VM-03",
+    "section": "6. VM-03 移除、销毁和保护",
+    "clause": "动作表第2行: 销毁流程、前置快照失败中止与独立关联清理失败重试",
+    "preconditions": "已解除保护的实例 instA 绑定受管 DNS、静态 IP 与前置快照策略。",
+    "input": "1) 正常真实/模拟销毁；2) 必需前置快照失败；3) DeleteInstance 成功但 DNS/静态 IP 清理失败。",
+    "steps": [
+      "正常销毁验证依次核验授权/锁/代次/依赖 -> 完成快照 -> DeleteInstance -> 确认云端终态消失 -> 独立清理 DNS/静态 IP/关联资源。",
+      "前置快照失败时验证立即中止销毁，实例保持存在。",
+      "清理失败时执行重试，验证仅重试清理步骤而不重复调用 DeleteInstance，且保留历史流量/费用/审计与未释放资源提醒。"
+    ],
+    "expected": "真实销毁确认云端消失与清理完整；快照失败零删除；清理失败仅重试清理并保留历史与提醒。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d03_vm03_destroy_snapshot_abort_and_cleanup_retry",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D03",
+      "D32",
+      "F01",
+      "F07"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03",
+      "LOOP-05"
+    ]
+  },
+  {
+    "case_id": "CP-VM03-004",
+    "requirement_id": "VM-03",
+    "section": "6. VM-03 移除、销毁和保护",
+    "clause": "发出前 ARN/createdAt/标签重比对、同名外部替换失效旧任务与未知删除响应先查再收敛",
+    "preconditions": "待销毁实例 instA（ARN1, createdAt=T1）。",
+    "input": "场景 A：销毁前外部已删机并同名重建新机（createdAt=T2）；场景 B：DeleteInstance 响应丢失超时未知。",
+    "steps": [
+      "场景 A：执行前重新比对 ARN、createdAt、区域、账号与受管标记，发现与记录不符（同名替换）。",
+      "场景 B：DeleteInstance 响应未知后推进对账任务。"
+    ],
+    "expected": "场景 A 识别为新资源并使原任务失效中止，零误删新机；场景 B 先查询云端确认状态后再收敛，禁止盲目重放删除。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d03_vm03_arn_check_same_name_replace_and_unknown_delete",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "D03",
+      "D30"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03"
+    ]
+  },
+  {
+    "case_id": "CP-VM04-001",
+    "requirement_id": "VM-04",
+    "section": "6. VM-04 配套资源管理",
+    "clause": "SSH 密钥用户/区域隔离、一次性私钥下载与 Linux 严禁回落账号默认共享密钥",
+    "preconditions": "同账号同区存在用户 A、用户 B 与 AWS 区域默认密钥。",
+    "input": "A 生成新密钥下载私钥后重放、B 访问 A 密钥或默认私钥、Linux 创建不传密钥尝试回落默认密钥。",
+    "steps": [
+      "A 生成密钥并完成 1 次私钥下载后再次下载；检查数据库默认仅存公钥与指纹。",
+      "B 尝试读取/引用 A 密钥或获取账号默认私钥。",
+      "Linux 创建请求省略用户密钥字段，校验是否直接拒绝而非回落区域默认共享密钥。"
+    ],
+    "expected": "新私钥仅创建者一次性下载；跨用户密钥与默认私钥零发放；Linux 创建禁止回落默认共享密钥。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d04_vm04_ssh_keys_one_time_and_no_default_fallback",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "D04",
+      "D01"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-VM04-002",
+    "requirement_id": "VM-04",
+    "section": "6. VM-04 配套资源管理",
+    "clause": "防火墙支持 TCP/UDP/范围/IPv4-IPv6 CIDR、保留未选规则、冲突阻断与云端回读校验",
+    "preconditions": "实例存在已有端口规则 22/TCP、443/TCP。",
+    "input": "应用含 IPv6 CIDR 与端口范围模板、保留未选规则校验、冲突规则提交与云端回读不一致检测。",
+    "steps": [
+      "预览并应用仅部分端口变更，核查未选中的 443/TCP 被完整保留。",
+      "提交与现有规则冲突的变更，验证系统阻止覆盖。",
+      "应用后执行云端回读校验确认实际端口规则与预期完全一致。"
+    ],
+    "expected": "TCP/UDP/范围/IPv4-IPv6 CIDR 全部支持，未选规则保留，冲突不覆盖，云端回读一致。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d05_vm04_firewall_rules_conflict_and_readback",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D05",
+      "F01",
+      "F07"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": [
+      "LOOP-02"
+    ]
+  },
+  {
+    "case_id": "CP-VM04-003",
+    "requirement_id": "VM-04",
+    "section": "6. VM-04 配套资源管理",
+    "clause": "快照手动/定时、保留策略清理、同配置/快照恢复新机、跨用户恢复禁止与磁盘归属",
+    "preconditions": "用户 A 拥有实例快照与附加磁盘，用户 B 在同账号存在。",
+    "input": "保留策略（数量/天数）自动清理、销毁前快照独立保留、B 尝试从 A 快照恢复及 A 合法恢复新机。",
+    "steps": [
+      "触发手动与定时快照并验证超期/超数旧快照自动清理，同时验证销毁前快照遵守独立保留策略。",
+      "用户 B 尝试基于 A 的快照创建新实例或挂载 A 的磁盘。",
+      "用户 A 合法从快照恢复到新实例，验证配额校验、费用提示、继承归属与失败重试。"
+    ],
+    "expected": "快照与磁盘继承归属，跨用户恢复零通过；保留清理与合法恢复均正常。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d06_vm04_snapshots_retention_and_no_cross_user_restore",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D06",
+      "C02",
+      "C03",
+      "F01",
+      "F07"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-VM04-004",
+    "requirement_id": "VM-04",
+    "section": "6. VM-04 配套资源管理",
+    "clause": "静态 IPv4 申请/绑定/解绑/同区授权迁移/释放、迁移失败恢复、闲置提醒与删除影响展示",
+    "preconditions": "用户 A 同区有实例 inst1、inst2；用户 B 有实例 instB；inst1 挂有静态 IP、附加盘与快照。",
+    "input": "静态 IP 从 inst1 迁移至 inst2（中途 attach 失败与正常恢复）、尝试迁往 instB、解绑闲置及删除影响预览。",
+    "steps": [
+      "申请绑定静态 IP 到 inst1，迁移到 inst2 时在 attach 阶段注入失败，检查面板是否准确展示实际未绑定状态与恢复入口并恢复成功。",
+      "尝试迁移至无权实例 instB（拒绝）；解绑闲置时核查闲置计费提醒。",
+      "打开 inst1 删除影响预览，检查逐项展示静态 IP、附加盘及快照的影响。"
+    ],
+    "expected": "迁移失败可清晰恢复，跨用户禁止，闲置费提醒与删机逐项影响展示完整。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d05_vm04_static_ip_migration_recovery_and_delete_impact",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D05",
+      "D23",
+      "F01",
+      "F07"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-NET01-001",
+    "requirement_id": "NET-01",
+    "section": "7. NET-01 采集与查询",
+    "clause": "5分钟默认采集、临近阈值加密补查不重复计数、手动合并刷新与覆盖/延迟/缺口展示",
+    "preconditions": "活跃实例处于采集周期（默认 5 分钟，可配置）。",
+    "input": "连续 5 次手动刷新与临近阈值缩短间隔重复拉取同一 300s 桶样本。",
+    "steps": [
+      "短时多次手动刷新验证并发合并，且重复轮询同一桶绝不重复计入总流量。",
+      "核查界面与 API 展示上次采集、实际覆盖时间、数据延迟、缺口提示及下次执行时间。"
+    ],
+    "expected": "重复轮询同一 300s 桶精确零重复计数；刷新合并与元数据展示完整。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d07_net01_5min_collect_coalesce_and_no_dup_poll",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D07",
+      "B03",
+      "F01"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03"
+    ]
+  },
+  {
+    "case_id": "CP-NET01-002",
+    "requirement_id": "NET-01",
+    "section": "7. NET-01 采集与查询",
+    "clause": "300s 左闭右开双向配对桶、明确零值有效、部分/负数异常标记与口径/账单分离展示",
+    "preconditions": "模拟 GetInstanceMetricData 返回 NetworkIn 与 NetworkOut。",
+    "input": "包含 `[t, t+300s)` 双向明确零值桶、单侧缺失桶、负数异常样本，以及口径开关与账单/估算对照。",
+    "steps": [
+      "核验双向有效且明确为 0 的已关闭桶可合法参与连续采样确认。",
+      "输入单侧缺失（仅 In 无 Out）与负数值样本，验证显式标记异常且不作为有效闭桶。",
+      "检查启用控制口径（NetworkIn+NetworkOut）时展示口径与偏差说明，并将 AWS 账单与估算余额分开展示（标注来源/时间/可信度，禁标为实时精确账单）。"
+    ],
+    "expected": "左闭右开 300s 桶校验严格，零值有效，缺失与负数不误算；口径偏差与账单来源披露清晰。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d07_net01_300s_paired_buckets_zero_valid_and_disclosure",
+    "evidence_type": "unit_test_log",
+    "owner_tasks": [
+      "D07",
+      "B03",
+      "D24"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03"
+    ]
+  },
+  {
+    "case_id": "CP-NET01-003",
+    "requirement_id": "NET-01",
+    "section": "7. NET-01 采集与查询",
+    "clause": "15分钟默认过期、缺失不作零不解除熔断、回看延迟覆盖修订、不重叠粗粒度回填与图表/导出一致",
+    "preconditions": "存在末桶滞后 >15 分钟（默认可配置）样本、近期延迟递增修订样本及含日/小时重叠区间历史数据。",
+    "input": "过期桶、延迟修订后新值、跨细粒度保留期粗粒度回填及本月/24h/30天/自定义查询与导出。",
+    "steps": [
+      "末桶距当前超过 15 分钟时核对过期标记生效；验证缺失或过期样本不被当作 0 也不解除熔断锁。",
+      "回看窗口修订延迟数据后核对同一桶按覆盖更新（不叠加）。",
+      "查询并导出本月/24h/30天/自定义视图，验证日/小时视图与粗粒度回填选用唯一不重叠覆盖，不重复相加，图表缺口处断开。"
+    ],
+    "expected": "查询、图表与导出三端字节完全一致，不重叠汇总无重复，缺失与过期安全处理。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d07_net01_15m_stale_revision_and_nonoverlap_rollup",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "D07",
+      "B03",
+      "D24",
+      "D34"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03"
+    ]
+  },
+  {
+    "case_id": "CP-NET01-004",
+    "requirement_id": "NET-01",
+    "section": "7. NET-01 采集与查询",
+    "clause": "归属/重建跨桶入待核验账本与未知套餐额度降级行为",
+    "preconditions": "实例在某个 300s 桶中点发生跨用户转移或同名重建；另有未知套餐额度实例。",
+    "input": "跨桶边界事件及未知额度套餐实例（含个人覆盖控制额度）。",
+    "steps": [
+      "核查横跨归属变更或同名重建的桶不可拆分部分进入待核验账本，绝不同时计给两位用户。",
+      "对未知额度实例测试：验证允许查看绝对字节数与设置固定字节阈值，自动暂停依赖额度的百分比规则；配置个人覆盖值时验证不影响 AWS 共享池实际套餐额度计算。"
+    ],
+    "expected": "跨界桶无双归属，进入待核验账本；未知额度下百分比策略安全暂停；个人覆盖仅影响面板控制。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d07_net01_pending_bucket_and_unknown_plan_degrade",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "D07",
+      "D08",
+      "D31"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-NET02-001",
+    "requirement_id": "NET-02",
+    "section": "7. NET-02 三级预算与历史账本",
+    "clause": "三级账本表第1-3行 & 4/6 TB 验算示例、等价双栈/IPv6 归组与删除重建不重置不倍增",
+    "preconditions": "同账号同区 3 台同规格 2 TB 实例（含双栈与 IPv6 等价组）并存且账期数据完整，用量 2.5、1.0、0.5 TB。",
+    "input": "3 台样本、删除第 1 台并在原位同规格新建 1 台（新用量 0.2 TB）、以及跨账号/跨区/非等价套餐实例。",
+    "steps": [
+      "核查实例、用户、AWS 共享池三级账本：共享池显示 4.0 / 6.0 TB，单机 2.5 TB 独立触发阈值，共享池 90% 规则保持未触发。",
+      "删除第 1 台后原位同规格重建 1 台，验证原 2.5 TB 仍计入当期，替换本身不新增 2 TB 额度（总池仍 6.0 TB，用量更新为 4.2 TB）。",
+      "验证跨账号、跨区域、非等价套餐各自独立计算；用户级仅见本人份额。"
+    ],
+    "expected": "4 / 6 TB 示例及删除原位重建不重置不新增额度 100% 精确，隔离边界正确。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d08_net02_three_tier_4_6_tb_and_rebuild_nonreset",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D08",
+      "F01"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03"
+    ]
+  },
+  {
+    "case_id": "CP-NET02-002",
+    "requirement_id": "NET-02",
+    "section": "7. NET-02 三级预算与历史账本",
+    "clause": "AWS 流量文档示例 4/5/6 回归夹具、已产生超额不可冲销与不完整历史禁自动销毁",
+    "preconditions": "固化 AWS 流量文档示例 4、5、6 回归夹具，以及接入前历史缺失/未监控的实例账本。",
+    "input": "示例 4/5/6 序列（产生超额后新开同规格实例），以及标注'估算/不完整'的历史账本与后续补录。",
+    "steps": [
+      "运行 AWS 示例 4、5、6 回归测试，校验并存区间额度与计算依据留存，已产生的超额费用不因后续新增同规格实例而冲销。",
+      "核查缺乏计费依据时禁止用新增额度抵扣历史超额或推断免费使用，自定义预算清晰标出来源。",
+      "尝试对'估算/不完整'账本执行自动销毁验证被禁止；管理员后续补录验证完整审计。"
+    ],
+    "expected": "示例 4/5/6 全绿；超额不可冲销；不完整历史禁止自动销毁；补录可审计。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d08_net02_aws_ex456_non_offset_and_incomplete_guard",
+    "evidence_type": "unit_test_log",
+    "owner_tasks": [
+      "D08",
+      "D30"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-NET03-001",
+    "requirement_id": "NET-03",
+    "section": "7. NET-03 多级策略和自动销毁",
+    "clause": "条款1: 新对象默认仅提醒 (70/85/90/95 模板)、升序/边界校验、十进制/二进制换算与独立开关",
+    "preconditions": "新建流量策略配置页与校验服务。",
+    "input": "默认新建策略状态、非法阈值（0/负数/倒序/reserve>=quota/bp=0或10001）、GB/TB/GiB/TiB 输入及禁用开关。",
+    "steps": [
+      "验证新对象默认仅启用 70/85/90% 分级提醒，95% 停机须显式选用。",
+      "验证 GB/TB（十进制）与 GiB/TiB（二进制）分别显示并按精确整数字节比较，套餐按来源单位换算记录。",
+      "输入倒序阈值、非正绝对阈值、越界 reserve 或基点，验证拒绝保存；测试独立禁用开关。"
+    ],
+    "expected": "默认仅提醒；单位换算精确；非法参数全部被校验拒绝；禁用开关有效。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d28_net03_templates_units_and_bounds_validation",
+    "evidence_type": "unit_test_log",
+    "owner_tasks": [
+      "D28",
+      "B03"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-NET03-002",
+    "requirement_id": "NET-03",
+    "section": "7. NET-03 多级策略和自动销毁",
+    "clause": "条款1: 基点宽整数交叉相乘精确到1字节防舍入提前触发、越级合并提醒与事件去重",
+    "preconditions": "设置 1 TiB 套餐与 90% (9000 bp) 规则（使展示值四舍五入为 90.0% 但整数仍差 1 字节）。",
+    "input": "used * 10000 = (quota - reserve) * bp - 1 与刚好到达边界的流量样本，及一次跨 70%/85% 两档的跳跃流量。",
+    "steps": [
+      "写入差 1 字节未达阈值的样本，核查展示百分比虽接近 90.0% 但策略绝不提前触发。",
+      "写入精确到达阈值字节样本，验证立即触发且带溢出检查宽整数计算无溢出。",
+      "写入一次跨越多档的增量并重复评估同一代次事件，验证越级合并提醒且按事件去重。"
+    ],
+    "expected": "差 1 字节绝不触发，精确到达立即触发；越级合并且去重有效。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d28_net03_wide_int_bp_1byte_boundary_and_dedup",
+    "evidence_type": "unit_test_log",
+    "owner_tasks": [
+      "D28",
+      "B03"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03"
+    ]
+  },
+  {
+    "case_id": "CP-NET03-003",
+    "requirement_id": "NET-03",
+    "section": "7. NET-03 多级策略和自动销毁",
+    "clause": "条款2: 动作类型、缓冲区/加速采集/超限限建、用户与池范围控制及池自动销毁仅管理员逐台授权",
+    "preconditions": "配置用户级与共享池级多级策略（含通知、停机、销毁、快照后销毁、缓冲量、超限限制新建）。",
+    "input": "普通用户尝试配置共享池自动销毁、未指定受管目标范围/顺序/排除项/最大影响台数提交池规则。",
+    "steps": [
+      "普通用户尝试创建或修改共享池自动销毁规则，验证被 403 拒绝。",
+      "提交缺少目标范围、选择顺序、排除项或单次最大影响台数的池策略，验证拒绝。",
+      "启用超限限制新建后尝试创建新实例，验证拦截；验证加速采集逻辑运行正常。"
+    ],
+    "expected": "池自动销毁仅管理员可配且需逐台显式授权；范围/上限控制与超限限建生效。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d28_net03_scope_max_impact_and_pool_admin_only",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "D28",
+      "C02",
+      "C03"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-NET03-004",
+    "requirement_id": "NET-03",
+    "section": "7. NET-03 多级策略和自动销毁",
+    "clause": "条款3: 持久化熔断锁阻断6类启动入口、外部开机重停、多锁并存与跨月无样本 15m 受控启动",
+    "preconditions": "实例触发 95% 熔断停机并保留熔断锁；另有复合人工停机锁及跨月无新指标场景。",
+    "input": "手动/定时/批量/开放API/保活/换IP 6 入口开机；外部控制台开机；跨月无指标管理员签发单次受监控启动许可后 15 分钟无完整样本 vs 有样本。",
+    "steps": [
+      "通过全部 6 个启动入口尝试启动熔断实例，确认全部被阻止。",
+      "模拟外部开机后同步发现，验证按策略重新停机并告警。",
+      "未全部解除所有锁（或未进入新账期获有效样本/未调高阈值并刷新确认）前拒绝解除锁；保持原有手动停机状态。",
+      "跨月无指标时管理员审核后签发单次受监控启动许可：15 分钟后未获完整新样本则自动重新停机告警；不可凭数据缺失自动放行。"
+    ],
+    "expected": "6 入口 100% 阻断；外部开机自动重停；多锁全清才放行；15 分钟无样本重停不误放行。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d28_net03_circuit_breaker_lock_and_15m_permit",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D28",
+      "D09",
+      "D29",
+      "F01"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03"
+    ]
+  },
+  {
+    "case_id": "CP-NET03-005",
+    "requirement_id": "NET-03",
+    "section": "7. NET-03 多级策略和自动销毁",
+    "clause": "条款4 & 可选开关正反侧: 自动销毁默认关闭、启用重认证、连续3次不同完整采样、回执门禁与30m倒计时",
+    "preconditions": "实例配置自动销毁策略（测试 OFF 默认与 ON 开启两侧）。",
+    "input": "OFF 侧超限；ON 侧重认证、重复读同桶 3 次、3 个不同完整新周期、全通知渠道失败及 >=1 渠道受理回执（默认 30m，支持 5/30/60/自定义）。",
+    "steps": [
+      "OFF 侧：流量越线仅停机/通知，绝不进入销毁。",
+      "ON 侧：开启时展示目标/数据损失/费用/关联资源并要求 5 分钟重认证。",
+      "重复读取相同数据 3 次验证只算 1 次；输入 3 个连续不同完整新周期确认后触发预告。",
+      "全部渠道失败时验证暂停自动销毁并生成站内告警；至少 1 渠道返回可验证受理回执后开始 30 分钟可取消倒计时并记录回执 ID/受理时间/截止时间。"
+    ],
+    "expected": "默认关闭；3 次不同完整采样不可作弊；全渠道失败暂停销毁；成功受理后才启倒计时。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d30_net03_autodestroy_toggle_3samples_receipt_countdown",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D30",
+      "D16",
+      "D33",
+      "F01",
+      "F07"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03",
+      "LOOP-04"
+    ]
+  },
+  {
+    "case_id": "CP-NET03-006",
+    "requirement_id": "NET-03",
+    "section": "7. NET-03 多级策略和自动销毁",
+    "clause": "条款5: 取消/延长抑制重入、9项执行前复核失效中止及取消-提交版本互斥竞争",
+    "preconditions": "实例处于自动销毁可取消倒计时阶段。",
+    "input": "取消倒计时后重估同事件、延长倒计时、分别使 9 项条件之一失效（所有权/凭据/保护锁/策略版本/账期/权限/新鲜度/ARN/快照）、及倒计时截止瞬间并发取消。",
+    "steps": [
+      "取消后再次评估同一触发事件，确认被抑制不再重入倒计时。",
+      "依次破坏 9 项执行前复核条件之一后推进到点提交，验证中止或转待人工处理。",
+      "在到点原子写入意图进入 committing 或 unknown 的瞬间并发发起取消请求，验证版本条件更新互斥，且 committing/unknown 时拒绝宣称已取消并提示核验云端。"
+    ],
+    "expected": "取消防重入；9 项复核任一失效零误删；取消与提交绝无竞态不一致。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d30_net03_cancel_suppress_9check_and_commit_mutex",
+    "evidence_type": "concurrency_trace",
+    "owner_tasks": [
+      "D30",
+      "D03",
+      "C06"
+    ],
+    "reviewer_task": "E03",
+    "cross_module_loops": [
+      "LOOP-03"
+    ]
+  },
+  {
+    "case_id": "CP-NET03-007",
+    "requirement_id": "NET-03",
+    "section": "7. NET-03 多级策略和自动销毁",
+    "clause": "条款6: 停机后延迟销毁规则、3次停机前证据封存 vs 不足降级及期间开机/缺口取消",
+    "preconditions": "实例配置'熔断后等待指定时间再销毁'规则。",
+    "input": "停机前完成 3 次确认并封存证据 + 连续停机；对比仅 1 次确认提前停机；停机期出现采样缺口或重新开机。",
+    "steps": [
+      "核查策略编辑器对'先停机再等更高阈值销毁'显示无法触发提示。",
+      "充分封存 3 次证据且同账期/同策略版本/持续停机记录完整时，倒计时后允许进入提交；不足 3 次证据自动降级为待人工核验。",
+      "停机期间出现记录缺口或实例曾被重新开机，验证立即取消原延迟销毁动作；页面展示停机继续计费与销毁计费影响。"
+    ],
+    "expected": "证据充分正常推进，不足降级人工核验，中途开机或记录缺口取消延迟销毁。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d30_net03_post_stop_delay_evidence_and_cancel",
+    "evidence_type": "state_machine_trace",
+    "owner_tasks": [
+      "D30",
+      "D24",
+      "D28"
+    ],
+    "reviewer_task": "E04",
+    "cross_module_loops": [
+      "LOOP-04"
+    ]
+  },
+  {
+    "case_id": "CP-NET03-008",
+    "requirement_id": "NET-03",
+    "section": "7. NET-03 多级策略和自动销毁",
+    "clause": "条款7: 纯到期规则免除流量/账期检查、max(到期,倒计时)、手动销毁分离与双门禁区分",
+    "preconditions": "配置纯到期销毁规则的实例，倒计时跨过 UTC 月界，以及分别测试'规则已授权+保护未解除'与'保护已解除+规则未授权'。",
+    "input": "纯到期跨月样本、到期延长/撤销操作、手动销毁确认与双门禁组合。",
+    "steps": [
+      "纯到期销毁倒计时跨月时验证豁免流量采样和账期条件正常复核到期期限与排程版本。",
+      "验证最终执行时刻取到期时间与倒计时截止较晚者，延期或撤销立即使旧任务失效。",
+      "验证'自动销毁规则已授权'与'资源销毁保护已解除'二者缺一不可；手动销毁按 VM-03 二次确认不继承自动资格。"
+    ],
+    "expected": "纯到期不受跨月阻断，延期即刻使旧任务失效；双门禁缺一不可，手自动路径严格分离。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d30_net03_pure_expiry_and_two_gate_distinction",
+    "evidence_type": "state_machine_trace",
+    "owner_tasks": [
+      "D30",
+      "D09",
+      "D03"
+    ],
+    "reviewer_task": "E04",
+    "cross_module_loops": [
+      "LOOP-04"
+    ]
+  },
+  {
+    "case_id": "CP-JOB01-001",
+    "requirement_id": "JOB-01",
+    "section": "8. JOB-01 持久化任务执行",
+    "clause": "9种任务状态、每步数据保存、PostgreSQL SKIP LOCKED/租约心跳/递增执行版本防陈旧写回与互斥",
+    "preconditions": "2 个并发执行器 W1、W2 启动；队列存在待处理变更任务。",
+    "input": "W1 领取任务后暂停至租约过期，W2 接管递增 execution_version 后 W1 恢复尝试回写；另发同资源并发互斥任务。",
+    "steps": [
+      "核查任务在 9 种合法状态（queued, running, waiting_cloud, waiting_review, retrying, succeeded, failed, cancelled, unknown_result）间迁移并保存输入引用/操作 ID/云结果/重试时间。",
+      "通过 SKIP LOCKED 验证双执行器不重复领取，单资源同刻至多 1 个互斥变更。",
+      "W1 租约过期被 W2 接管递增执行版本后，W1 回写旧版本号结果验证被数据库条件更新拒绝。"
+    ],
+    "expected": "双执行器无重复领取，陈旧执行者写回被拦截，单资源互斥严格有效。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c06_job01_9states_skip_locked_and_stale_fence",
+    "evidence_type": "concurrency_trace",
+    "owner_tasks": [
+      "C06",
+      "B02"
+    ],
+    "reviewer_task": "E05",
+    "cross_module_loops": [
+      "LOOP-05"
+    ]
+  },
+  {
+    "case_id": "CP-JOB01-002",
+    "requirement_id": "JOB-01",
+    "section": "8. JOB-01 持久化任务执行",
+    "clause": "客户端幂等键冲突 (409)、排程/阈值去重、关闭 SDK 隐式重试、退避与默认超时 (15s x4 / 30s)",
+    "preconditions": "模拟器可返回限流 (Throttling)、永久权限错误 (AccessDenied) 与网络超时。",
+    "input": "同幂等键不同请求参数、重复排程/阈值事件、AccessDenied、限流及默认超时配置测试。",
+    "steps": [
+      "同一 `(principal, action, idempotency_key)` 携带不同请求摘要提交第 2 次请求，验证返回 409 Conflict。",
+      "校验排程按规则版本+目标+计划时刻去重，阈值按作用域+账期+级别+事件代次去重。",
+      "确认缺服务端幂等保证的变更调用已关闭 AWS SDK 隐式重试；验证永久权限错误直接失败、限流按提示退避且受总预算/截止约束、只读默认 15s 最多 4 次及变更 30s 超时可配置。"
+    ],
+    "expected": "同键异参返回 409；SDK 隐式重试已关闭；永久错误立即失败；超时与预算控制精确。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "c06_job01_idempotency_409_no_sdk_retry_and_timeouts",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "C06",
+      "C12",
+      "B06"
+    ],
+    "reviewer_task": "E05",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-JOB01-003",
+    "requirement_id": "JOB-01",
+    "section": "8. JOB-01 持久化任务执行",
+    "clause": "非幂等未知结果先核验后暂停、优雅退出检查点、崩溃恢复、人工重试取消与库恢复只读对账",
+    "preconditions": "在 CreateInstances、DeleteInstance、换 IP 发出后断网超时；在等待态强杀执行器；恢复旧数据库备份。",
+    "input": "非幂等未知结果响应、进程 SIGTERM/SIGKILL、失败任务人工操作及库恢复后启动。",
+    "steps": [
+      "网络超时不判为明确失败；对非幂等调用先通过操作 ID/标签/ARN/当前状态核验，仍无法确认时置 unknown_result/waiting_review 交管理员处理，禁止盲目重放。",
+      "优雅退出停止领取新任务并保存检查点释放租约；强杀崩溃重启恢复未完成步骤；失败任务可看原因、人工重试与取消。",
+      "数据库备份恢复启动时，先只读对账云端状态再启用变更执行器。"
+    ],
+    "expected": "非幂等调用零盲目重放；崩溃/退出/恢复全链路状态收敛，无重复云端副作用。",
+    "required_envs": [
+      "local",
+      "operations"
+    ],
+    "test_id": "c06_job01_unknown_verify_crash_and_db_restore_reconcile",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "C06",
+      "C09",
+      "C12",
+      "F02",
+      "F03",
+      "F06"
+    ],
+    "reviewer_task": "E10",
+    "cross_module_loops": [
+      "LOOP-05"
+    ]
+  },
+  {
+    "case_id": "CP-JOB02-001",
+    "requirement_id": "JOB-02",
+    "section": "8. JOB-02 调度和到期",
+    "clause": "7类排程、7类动作、暂停/试算/立即执行/延期/取消、未来5次预览、UTC/当地双显与运行时长累计",
+    "preconditions": "实例存在运行/停机交替区间（含一段缺失状态区间）且可配置全部 7 类排程与 7 类动作。",
+    "input": "一次性/每日/每周/5字段 Cron/创建后时长/运行指定时长/指定日期到期配置，含开机/关机/重启/换IP/快照/通知/到期销毁。",
+    "steps": [
+      "创建规则并验证暂停、试算、立即执行、延长有效期、取消及查看最近结果与未来 5 次执行时间。",
+      "核对每条规则同时显示 UTC 时刻与当地时刻，且实际触发与 5 次预览一致。",
+      "验证'运行指定时长'仅累计实际 running 区间，遇缺失状态区间要求核验；验证到期前按配置提醒与到期关机/受保护销毁。"
+    ],
+    "expected": "7 类排程与动作全部可用，5 次预览精确，缺失运行态要求核验而非盲累。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d09_job02_schedules_actions_5preview_and_runtime",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D09",
+      "B04",
+      "D25",
+      "F01",
+      "F07"
+    ],
+    "reviewer_task": "E04",
+    "cross_module_loops": []
+  },
+  {
+    "case_id": "CP-JOB02-002",
+    "requirement_id": "JOB-02",
+    "section": "8. JOB-02 调度和到期",
+    "clause": "IANA 时区 DST 跳空/回拨单次执行、10分钟错过窗口边界与过期销毁转待复核",
+    "preconditions": "配置 America/New_York 每日 02:30（春季跳空日不存在）及 01:30（秋季回拨日重复两次）；停机跨越调度时刻。",
+    "input": "DST 跳空/回拨时刻、停机 5 分钟（<=10m）与停机 15 分钟（>10m）的常规启停和到期销毁规则。",
+    "steps": [
+      "时钟走过春季跳空日与秋季回拨日，核对不存在时刻被跳过，重复时刻 01:30 每次排程仅执行 1 次。",
+      "停机 5 分钟恢复（默认 10 分钟窗口内，可配置）验证常规动作合并补执行 1 次；停机 15 分钟超过窗口验证记录跳过并提醒。",
+      "到期销毁任务错过执行窗口时，验证强制转 waiting_review 并重新预告，禁止直接补删。"
+    ],
+    "expected": "DST 无误触发无重复；10 分钟窗口边界精准；过期销毁绝对禁止直接补删。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d09_job02_dst_missed_10m_window_and_expiry_review",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "D09",
+      "B04",
+      "D30"
+    ],
+    "reviewer_task": "E04",
+    "cross_module_loops": [
+      "LOOP-04"
+    ]
+  },
+  {
+    "case_id": "CP-JOB02-003",
+    "requirement_id": "JOB-02",
+    "section": "8. JOB-02 调度和到期",
+    "clause": "5级优先级仲裁 (终态禁用 > 保护/预算锁 > 人工停机/维护锁 > 定时启停 > 自动换 IP) 与统一审计",
+    "preconditions": "同一实例同时挂载高优先级锁与低优先级定时启停/自动换 IP 规则。",
+    "input": "按优先级序列组合冲突及设置带失效时间的人工维护锁。",
+    "steps": [
+      "验证优先级顺序：资源终态与禁用 > 保护和流量预算锁 > 人工停机与维护锁 > 定时启停 > 自动换 IP。",
+      "验证人工锁未明确解除或未到失效时间前一直阻断低优先级动作，到期或显式解除后恢复。",
+      "确认到期动作、费用告警与流量策略写入统一任务与审计机制。"
+    ],
+    "expected": "5 级优先级仲裁 100% 严格生效，统一任务审计追踪完整。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d09_job02_5tier_priority_and_manual_lock_expiry",
+    "evidence_type": "state_machine_trace",
+    "owner_tasks": [
+      "D09",
+      "D28",
+      "D29"
+    ],
+    "reviewer_task": "E04",
+    "cross_module_loops": [
+      "LOOP-04"
+    ]
+  },
+  {
+    "case_id": "CP-JOB03-001",
+    "requirement_id": "JOB-03",
+    "section": "8. JOB-03 手动及自动换 IP",
+    "clause": "7类预检禁止场景零停机: 静态 IP / IPv6-only / 非运行态 / 手动锁 / 熔断 / 无授权 / 超日上限",
+    "preconditions": "准备 7 个实例分别命中：已绑静态 IP、IPv6-only、已关机、人工锁、熔断锁、无换 IP 授权、已达日次数上限。",
+    "input": "分别提交手动及自动换 IP 请求。",
+    "steps": [
+      "检查前端/API 展示预计中断提示并拦截上述 7 类禁止场景。",
+      "检查模拟器/AWS 调用日志中的 StopInstance 调用记录。"
+    ],
+    "expected": "7 类禁止场景全部在预检拦截，云端 StopInstance 调用次数严格为 0。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d29_job03_7_preflight_blocks_zero_stops",
+    "evidence_type": "api_contract_log",
+    "owner_tasks": [
+      "D29",
+      "C03",
+      "D28"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": [
+      "LOOP-02"
+    ]
+  },
+  {
+    "case_id": "CP-JOB03-002",
+    "requirement_id": "JOB-03",
+    "section": "8. JOB-03 手动及自动换 IP",
+    "clause": "动态 IPv4 停启轮换闭环、只重试读状态、至多一轮停启与地址未变明确报告",
+    "preconditions": "运行中动态公网 IPv4 实例（绑定 DDNS 与通知）；另设一组 Start 后返回相同 IP 的模拟器响应。",
+    "input": "正常换 IP 请求（IP 变化）与 IP 未变场景；并核查静态 IPv4 独立绑定与 IPv6 实际同步逻辑。",
+    "steps": [
+      "执行正常换 IP：记录旧 IP/运行态 -> StopInstance -> wait stopped -> 复核启动条件 -> StartInstance -> wait running & 新 IP -> 对比新旧、记起止时间/IP历史/执行人/原因/结果、联动 DNS 与通知。",
+      "模拟 Start 后公网 IP 与旧 IP 相同，验证系统明确报告地址未变且仍正确记录。",
+      "确认状态轮询仅重试读取操作，单次任务至多执行 1 轮 Stop+Start；静态 IPv4 走独立绑定流程且 IPv6 仅按实际返回同步。"
+    ],
+    "expected": "停启轮换严格至多 1 轮；IP 变化与未变均如实报告；DNS 与通知联动准确。",
+    "required_envs": [
+      "local",
+      "live"
+    ],
+    "test_id": "d29_job03_dynamic_rotate_cycle_and_unchanged_ip",
+    "evidence_type": "aws_live_audit_and_cleanup_log",
+    "owner_tasks": [
+      "D29",
+      "D10",
+      "D32",
+      "F01",
+      "F07"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": [
+      "LOOP-02"
+    ]
+  },
+  {
+    "case_id": "CP-JOB03-003",
+    "requirement_id": "JOB-03",
+    "section": "8. JOB-03 手动及自动换 IP",
+    "clause": "停机后崩溃恢复 (区分任务停机与人工关机)、中途锁/撤权阻断开机与 DNS 失败仅重试 DNS",
+    "preconditions": "换 IP 任务执行完 StopInstance 后实例处于 stopped 状态。",
+    "input": "场景 A：强杀崩溃重启（实例正常）；场景 B：停机期间人工介入或触发熔断/撤权/人工锁；场景 C：StartInstance 成功换得新 IP 但 DNS 写入失败。",
+    "steps": [
+      "场景 A：重启执行器从云端实际 stopped 态直接校验并继续 StartInstance，不重复 StopInstance。",
+      "场景 B：区分本任务停机与人工关机，且发现熔断/撤权/人工锁时暂停启动并告警，绝不越权开机。",
+      "场景 C：DNS 写入失败后重试，验证仅重试 DNS 更新而不重新停机换 IP。"
+    ],
+    "expected": "崩溃恢复零重复停机；中途安全锁阻断越权开机；DNS 失败仅补偿 DNS。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d29_job03_crash_recovery_midflight_lock_and_dns_only_retry",
+    "evidence_type": "fault_injection_log",
+    "owner_tasks": [
+      "D29",
+      "C06",
+      "D10",
+      "D28"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": [
+      "LOOP-02",
+      "LOOP-05"
+    ]
+  },
+  {
+    "case_id": "CP-JOB03-004",
+    "requirement_id": "JOB-03",
+    "section": "8. JOB-03 手动及自动换 IP",
+    "clause": "自动换 IP 规则: 每 N 小时 / 指定日周 / Cron / 维护窗口 / 批量依次 / 冷却时间 / 每日上限",
+    "preconditions": "2 台动态 IPv4 实例配置自动换 IP（维护窗口、冷却 60 分钟、每日上限 2 次、批量依次）。",
+    "input": "维护窗口内外触发、冷却期内触发、达到每日上限后第 3 次触发及 2 台批量轮换执行。",
+    "steps": [
+      "校验窗口外不执行，窗口内 2 台按序依次轮换（不并发同时中断）。",
+      "校验冷却时间内与达每日上限后拒绝并记录跳过。"
+    ],
+    "expected": "间隔、Cron、窗口、冷却、每日上限与批量顺序执行均准确。",
+    "required_envs": [
+      "local"
+    ],
+    "test_id": "d29_job03_auto_rotate_schedule_cooldown_and_batch_serial",
+    "evidence_type": "integration_test_log",
+    "owner_tasks": [
+      "D29",
+      "D09",
+      "D25"
+    ],
+    "reviewer_task": "E02",
+    "cross_module_loops": []
+  }
+]

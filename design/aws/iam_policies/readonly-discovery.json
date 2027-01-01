@@ -1,0 +1,75 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StsCallerIdentityCheck",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "LightsailDiscoveryAndMetricsReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:GetRegions",
+        "lightsail:GetBundles",
+        "lightsail:GetBlueprints",
+        "lightsail:GetInstances",
+        "lightsail:GetInstance",
+        "lightsail:GetInstanceState",
+        "lightsail:GetInstancePortStates",
+        "lightsail:GetInstanceMetricData",
+        "lightsail:GetStaticIps",
+        "lightsail:GetStaticIp",
+        "lightsail:GetKeyPairs",
+        "lightsail:GetKeyPair",
+        "lightsail:GetInstanceSnapshots",
+        "lightsail:GetInstanceSnapshot",
+        "lightsail:GetAutoSnapshots",
+        "lightsail:GetDisks",
+        "lightsail:GetDisk",
+        "lightsail:GetDiskSnapshots",
+        "lightsail:GetDiskSnapshot",
+        "lightsail:GetOperation",
+        "lightsail:GetOperations",
+        "lightsail:GetOperationsForResource"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "LightsailInstanceCostEstimateReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:GetCostEstimate"
+      ],
+      "Resource": [
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/*"
+      ]
+    },
+    {
+      "Sid": "ServiceQuotasLightsailReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "servicequotas:ListServiceQuotas",
+        "servicequotas:GetAWSDefaultServiceQuota"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ServiceQuotasLightsailSpecificRead",
+      "Effect": "Allow",
+      "Action": [
+        "servicequotas:GetServiceQuota"
+      ],
+      "Resource": "arn:aws:servicequotas:*:${AWS_ACCOUNT_ID}:lightsail/*",
+      "Condition": {
+        "StringEquals": {
+          "servicequotas:service": "lightsail"
+        }
+      }
+    }
+  ]
+}

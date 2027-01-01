@@ -1,0 +1,57 @@
+# CloudPilot cargo-deny compliance policy (Task B12 / CF-01)
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+all-features = false
+no-default-features = false
+
+[advisories]
+version = 2
+
+[licenses]
+version = 2
+confidence-threshold = 0.8
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Unlicense",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    { name = "worker" },
+    { name = "worker-build" },
+    { name = "worker-macros" },
+    { name = "worker-sys" },
+    { name = "wasm-bindgen" },
+    { name = "wasm-bindgen-futures" },
+    { name = "web-sys" },
+    { name = "js-sys" },
+    { name = "d1" },
+    { name = "aws-sdk-ec2" },
+    { name = "aliyun-cdt" },
+    { name = "vultr" },
+    { name = "digitalocean" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

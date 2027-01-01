@@ -1,0 +1,193 @@
+{
+  "schema_version": "1.0.0",
+  "requirement_id": "CF-01",
+  "task_id": "B12",
+  "upstream": {
+    "repo": "https://github.com/imengying/CloudFuse",
+    "commit": "3f2c97d1385a3899900b094575c923213d20c66e",
+    "cloudfuse_mit_path": "docs/upstream/cloudfuse_MIT_LICENSE.txt",
+    "cloudfuse_mit_sha256": "fdd4dfea89674f5d482a1c66e16149b30b41b3afbdd68e20d3ba00fd5b659943",
+    "source_mapping_path": "docs/upstream/source_mapping.md"
+  },
+  "licenses": {
+    "project_license": "Apache-2.0",
+    "required_files": [
+      "LICENSE",
+      "NOTICE",
+      "THIRD_PARTY_LICENSES",
+      "docs/upstream/cloudfuse_MIT_LICENSE.txt",
+      "docs/upstream/source_mapping.md"
+    ],
+    "allowed_spdx_ids": [
+      "0BSD",
+      "Apache-2.0",
+      "Apache-2.0 WITH LLVM-exception",
+      "BSD-2-Clause",
+      "BSD-3-Clause",
+      "CC0-1.0",
+      "CDLA-Permissive-2.0",
+      "ISC",
+      "MIT",
+      "MIT-0",
+      "MPL-2.0",
+      "Unicode-3.0",
+      "Unicode-DFS-2016",
+      "Unlicense",
+      "Zlib"
+    ],
+    "denied_spdx_prefixes": [
+      "GPL",
+      "AGPL",
+      "LGPL",
+      "SSPL",
+      "BUSL",
+      "WTFPL"
+    ]
+  },
+  "rust": {
+    "binary_package": "cloudpilot",
+    "native_targets": [
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu"
+    ],
+    "forbidden_crates_global": [
+      "worker",
+      "worker-build",
+      "worker-macros",
+      "worker-sys",
+      "wrangler",
+      "miniflare",
+      "d1",
+      "aws-sdk-ec2",
+      "aliyun-cdt",
+      "aliyun",
+      "google-cloud",
+      "azure",
+      "vultr",
+      "digitalocean",
+      "workerd"
+    ],
+    "forbidden_crates_global_prefixes": [
+      "aliyun-",
+      "aliyun_",
+      "google-cloud-",
+      "azure_",
+      "azure-",
+      "aws-sdk-ec2",
+      "worker-"
+    ],
+    "forbidden_crates_target_and_direct": [
+      "wasm-bindgen",
+      "wasm-bindgen-futures",
+      "wasm-bindgen-macro",
+      "wasm-bindgen-macro-support",
+      "wasm-bindgen-shared",
+      "web-sys",
+      "js-sys",
+      "sha1"
+    ],
+    "forbidden_crate_types": [
+      "cdylib",
+      "wasm"
+    ],
+    "forbidden_targets": [
+      "wasm32-unknown-unknown",
+      "wasm32-wasi",
+      "wasm32-wasip1",
+      "wasm32-wasip2"
+    ],
+    "forbidden_features": {
+      "getrandom": ["wasm_js"]
+    }
+  },
+  "web": {
+    "package_json": "web/package.json",
+    "pnpm_lock": "web/pnpm-lock.yaml",
+    "forbidden_packages": [
+      "wrangler",
+      "miniflare",
+      "@cloudflare/workers-types",
+      "@cloudflare/turnstile",
+      "cloudflare-turnstile",
+      "@cloudflare/kv-asset-handler",
+      "workerd"
+    ],
+    "forbidden_package_prefixes": [
+      "@cloudflare/pages-",
+      "@cloudflare/workers-"
+    ]
+  },
+  "source_scan": {
+    "banned_filenames": [
+      "wrangler.toml",
+      "wrangler.json",
+      "wrangler.jsonc",
+      ".dev.vars",
+      ".dev.vars.example",
+      "shim.mjs",
+      "worker-build.Cargo.lock",
+      "build-worker.sh",
+      "install-worker-build.sh",
+      "signing.rs",
+      "aliyun.rs",
+      ".gitmodules"
+    ],
+    "banned_extensions": [
+      ".wasm"
+    ],
+    "scan_roots": [
+      "crates",
+      "web",
+      "migrations",
+      "scripts",
+      "Cargo.toml",
+      "rust-toolchain.toml",
+      ".github",
+      "Dockerfile",
+      "compose.yaml",
+      "compose.yml",
+      "docker-compose.yml",
+      "docker-compose.yaml",
+      ".env.example"
+    ],
+    "banned_patterns": [
+      { "id": "wasm-target", "regex": "wasm32-unknown-unknown|wasm32-wasi" },
+      { "id": "workers-macro", "regex": "#\\[event\\((fetch|scheduled|queue)\\)\\]" },
+      { "id": "d1-runtime", "regex": "D1Database|D1PreparedStatement|d1_databases" },
+      { "id": "cf-queues-assets", "regex": "queues\\.producers|queues\\.consumers|run_worker_first" },
+      { "id": "turnstile", "regex": "challenges\\.cloudflare\\.com|turnstile_site_key|verify_turnstile|TurnstileGate|TurnstileConfig|TurnstileApi|loadTurnstileScript|formatTurnstileError|cf-turnstile-response" },
+      { "id": "aliyun-cdt-compute", "regex": "ProviderId::AliyunCdt|aliyun_cdt|AliyunClient|AliyunCredentials|InvalidTrafficDetails|spot_keep_alive" },
+      { "id": "handrolled-sigv4", "regex": "\\bsign_v4\\b|\\bSignedRequest\\b|\\bSigningParts\\b|\\bextract_xml_tag\\b" },
+      { "id": "legacy-auth-proxy", "regex": "MasterKey::from_env|127\\.0\\.0\\.1:8787" },
+      { "id": "idle-cloud-sdk", "regex": "aws-sdk-ec2|google-cloud-|azure_|\\bvultr\\b|\\bdigitalocean\\b" },
+      { "id": "hardcoded-secret", "regex": "AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|-----BEGIN (RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----|sk_live_[0-9a-zA-Z]{16,}|ghp_[0-9a-zA-Z]{20,}|xox[baprs]-[0-9a-zA-Z-]{10,}" }
+    ],
+    "allowed_cloudflare_code_paths": [
+      "crates/cp-providers/src/dns/cloudflare.rs",
+      "crates/cp-providers/src/dns/mod.rs",
+      "crates/cp-providers/src/lib.rs",
+      "crates/cp-core/src/states.rs",
+      "migrations/0008_dns_ddns.sql",
+      "web/src/api/schema.d.ts",
+      "web/src/integrations/views/DnsProvidersView.vue"
+    ]
+  },
+  "docker": {
+    "required_copied_license_files": [
+      "LICENSE",
+      "NOTICE",
+      "THIRD_PARTY_LICENSES",
+      "cloudfuse_MIT_LICENSE.txt"
+    ],
+    "forbidden_image_artifacts": [
+      ".wasm",
+      "shim.mjs",
+      "wrangler",
+      ".dev.vars"
+    ],
+    "forbidden_outbound_domains_when_cf_dns_disabled": [
+      "cloudflare.com",
+      "workers.dev"
+    ]
+  }
+}

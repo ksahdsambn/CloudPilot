@@ -1,0 +1,14 @@
+.git
+.gitignore
+.cache
+artifacts
+secrets
+target
+web/node_modules
+web/dist
+.env
+.env.*
+!.env.example
+*.cpbak
+*.pem
+*.key

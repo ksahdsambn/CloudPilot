@@ -1,0 +1,33 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CostExplorerReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "ce:GetCostAndUsage",
+        "ce:GetCostForecast"
+      ],
+      "Resource": [
+        "arn:aws:billing::${AWS_ACCOUNT_ID}:billingview/*",
+        "*"
+      ]
+    },
+    {
+      "Sid": "BillingCreditsReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "billing:GetCredits"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "BudgetsReadOnly",
+      "Effect": "Allow",
+      "Action": [
+        "budgets:ViewBudget"
+      ],
+      "Resource": "arn:aws:budgets::${AWS_ACCOUNT_ID}:budget/*"
+    }
+  ]
+}

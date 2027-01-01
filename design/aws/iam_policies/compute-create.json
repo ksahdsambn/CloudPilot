@@ -1,0 +1,77 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LightsailCreateTaggedResources",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:CreateInstances",
+        "lightsail:CreateKeyPair",
+        "lightsail:CreateDisk"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailCreateInstancesFromManagedSnapshot",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:CreateInstancesFromSnapshot"
+      ],
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/${MANAGED_PREFIX}*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot",
+          "aws:RequestTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailCreateDiskFromManagedSnapshot",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:CreateDiskFromSnapshot"
+      ],
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/${MANAGED_PREFIX}*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot",
+          "aws:RequestTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "LightsailCreateUntaggedApiResources",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:AllocateStaticIp",
+        "lightsail:ImportKeyPair"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "LightsailApplyManagedTagsOnCreate",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:KeyPair/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:StaticIp/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/${MANAGED_PREFIX}*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/ManagedBy": "CloudPilot"
+        }
+      }
+    }
+  ]
+}

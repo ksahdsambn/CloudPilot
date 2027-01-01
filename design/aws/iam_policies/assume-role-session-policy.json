@@ -1,0 +1,82 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SessionReadAndControl",
+      "Effect": "Allow",
+      "Action": [
+        "sts:GetCallerIdentity",
+        "lightsail:GetRegions",
+        "lightsail:GetBundles",
+        "lightsail:GetBlueprints",
+        "lightsail:GetCostEstimate",
+        "lightsail:GetAutoSnapshots",
+        "lightsail:GetInstance*",
+        "lightsail:GetStaticIp*",
+        "lightsail:GetKeyPair*",
+        "lightsail:GetDisk*",
+        "lightsail:GetOperation*",
+        "lightsail:CreateInstances*",
+        "lightsail:CreateKeyPair",
+        "lightsail:ImportKeyPair",
+        "lightsail:StartInstance",
+        "lightsail:StopInstance",
+        "lightsail:RebootInstance",
+        "lightsail:SetIpAddressType",
+        "lightsail:OpenInstancePublicPorts",
+        "lightsail:CloseInstancePublicPorts",
+        "lightsail:PutInstancePublicPorts",
+        "lightsail:AllocateStaticIp",
+        "lightsail:AttachStaticIp",
+        "lightsail:DetachStaticIp",
+        "lightsail:CreateInstanceSnapshot",
+        "lightsail:CreateDisk*",
+        "lightsail:AttachDisk",
+        "lightsail:DetachDisk",
+        "lightsail:TagResource",
+        "lightsail:UntagResource",
+        "servicequotas:ListServiceQuotas",
+        "servicequotas:GetServiceQuota",
+        "servicequotas:GetAWSDefaultServiceQuota",
+        "route53:ListHostedZones*",
+        "route53:GetHostedZone",
+        "route53:ListResourceRecordSets",
+        "route53:ChangeResourceRecordSets",
+        "route53:GetChange",
+        "ce:GetCostAndUsage",
+        "ce:GetCostForecast",
+        "billing:GetCredits",
+        "budgets:ViewBudget"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "SessionManagedDestroyOnly",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:DeleteInstance",
+        "lightsail:ReleaseStaticIp",
+        "lightsail:DeleteInstanceSnapshot",
+        "lightsail:DeleteDisk*",
+        "lightsail:DeleteKeyPair"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot"
+        }
+      }
+    },
+    {
+      "Sid": "SessionDenyUntagManagedBy",
+      "Effect": "Deny",
+      "Action": "lightsail:UntagResource",
+      "Resource": "*",
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": "ManagedBy"
+        }
+      }
+    }
+  ]
+}

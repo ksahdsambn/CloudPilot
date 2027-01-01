@@ -1,0 +1,569 @@
+{
+  "schema_version": "1.0",
+  "source_section": "REQUIREMENTS.md Section 15 - 跨模块必测闭环 (1-6)",
+  "loops": [
+    {
+      "loop_id": "LOOP-01",
+      "title": "管理员初始化、双凭据接入、共享账号 AB 同名隔离、撤权阻断与费用/密钥零泄漏",
+      "source_clause": "REQUIREMENTS.md 15. 跨模块必测闭环 #1",
+      "involved_requirements": [
+        "ID-01",
+        "ID-02",
+        "ID-03",
+        "AWS-01",
+        "AWS-02",
+        "VM-01",
+        "COST-01",
+        "API-01",
+        "UI-01",
+        "LOG-01"
+      ],
+      "steps": [
+        "管理员首次引导初始化并启用强制 MFA",
+        "分别通过 Access Key 与 IAM Role + STS AssumeRole (External ID) 接入两个测试凭据",
+        "将同一共享 AWS 账号分别授权给普通用户 A 与普通用户 B",
+        "用户 A 与用户 B 使用相同显示名称创建各自实例",
+        "验证 A 从浏览器页面、开放 API、URL ID 替换、批量接口、导出、日志与 SSE 均无法获取 B 的对象及账号级总费用/共享密钥",
+        "管理员撤销用户 A 的账号授权并校验其已排队异步任务在执行前重鉴权时被拒绝",
+        "验证用户 B 仍可正常执行创建、查询与生命周期操作",
+        "管理员执行资源清理并验证全链路操作审计与脱敏"
+      ],
+      "verification_surfaces": [
+        "browser",
+        "api",
+        "database",
+        "cloud",
+        "audit",
+        "notification"
+      ],
+      "simulator_vs_live": {
+        "local": "使用可控 PostgreSQL、模拟 AWS STS/Lightsail 与浏览器验证全部正反隔离断言及零越权云调用",
+        "live": "在专用测试 AWS 账号验证双凭据连接、真实 AB 同名实例创建、撤权阻断与清理（由 F01 执行、F07 清理）"
+      },
+      "assertions": [
+        "共享账号下相同显示名称实例互相隔离，越权云端调用次数严格为 0",
+        "用户 A 已排队的异步动作在撤权后执行前重鉴权时拒绝，不复用过期交互凭证",
+        "共享 AWS 账号密钥、总费用、总 Credits 与 B 的私有资源详情对 A 零泄漏",
+        "管理员可在 LOG-01 审计全过程且业务角色不可篡改审计记录"
+      ],
+      "linked_cases_1_8": [
+        "CP-ID01-001",
+        "CP-ID01-004",
+        "CP-ID01-007",
+        "CP-ID02-002",
+        "CP-ID02-004",
+        "CP-ID02-005",
+        "CP-ID02-007",
+        "CP-AWS01-001",
+        "CP-AWS01-003",
+        "CP-VM01-003"
+      ],
+      "linked_cases_9_15": [
+        "COST-01-005",
+        "MSG-01-010",
+        "UI-01-001",
+        "UI-01-003",
+        "UI-01-008",
+        "API-01-002",
+        "API-01-005",
+        "API-01-007",
+        "LOG-01-002",
+        "LOG-01-004"
+      ],
+      "linked_cases": [
+        "CP-ID01-001",
+        "CP-ID01-004",
+        "CP-ID01-007",
+        "CP-ID02-002",
+        "CP-ID02-004",
+        "CP-ID02-005",
+        "CP-ID02-007",
+        "CP-AWS01-001",
+        "CP-AWS01-003",
+        "CP-VM01-003",
+        "COST-01-005",
+        "MSG-01-010",
+        "UI-01-001",
+        "UI-01-003",
+        "UI-01-008",
+        "API-01-002",
+        "API-01-005",
+        "API-01-007",
+        "LOG-01-002",
+        "LOG-01-004"
+      ],
+      "owner_tasks": [
+        "C01",
+        "C02",
+        "C03",
+        "C04",
+        "C11",
+        "C12",
+        "C13",
+        "D22",
+        "D31",
+        "D35",
+        "D36"
+      ],
+      "reviewer_task": "E01",
+      "required_envs": [
+        "local",
+        "live"
+      ]
+    },
+    {
+      "loop_id": "LOOP-02",
+      "title": "共享账号双实例各自域名/策略/通知、自助启停轮换 IP、DNS 单侧失败恢复及只读/子域/防火墙边界",
+      "source_clause": "REQUIREMENTS.md 15. 跨模块必测闭环 #2",
+      "involved_requirements": [
+        "VM-01",
+        "VM-02",
+        "VM-04",
+        "JOB-03",
+        "DNS-01",
+        "MSG-01",
+        "UI-01",
+        "ID-02"
+      ],
+      "steps": [
+        "在共享授权账号下为两台实例分别配置归属用户的不同子域名后缀、自动化策略与通知渠道",
+        "用户 A 自助执行实例开机、关机、重启、动态公网 IPv4 轮换与双栈 A/AAAA 同步",
+        "在换 IP 后双栈同步过程中注入 DNS 一侧（如 AAAA）写入失败并随后恢复重试",
+        "核查用户 B 的 DNS 记录、绑定状态与通知消息全程保持独立不受影响",
+        "分别验证只读角色写拒绝、子域名授权边界拦截、私网访问安全说明与主机防火墙模板回读"
+      ],
+      "verification_surfaces": [
+        "browser",
+        "api",
+        "database",
+        "cloud",
+        "audit",
+        "notification"
+      ],
+      "simulator_vs_live": {
+        "local": "使用确定性云/DNS 模拟器注入 A/AAAA 单侧失败与边界测试，核对独立重试仅修复失败侧",
+        "live": "在专用 AWS 测试账号与测试域名验证真实启停、动态换 IP 与双栈 DNS 更新（F01）"
+      },
+      "assertions": [
+        "DNS 单侧失败单独记录并局部恢复，不重复修改已成功一侧记录或重复停机换 IP",
+        "用户 B 的 DNS 记录、配额与通知渠道完全隔离不受 A 操作波及",
+        "只读角色、未授权子域、私网出站限制与防火墙回读一致性均有效拦截/核验"
+      ],
+      "linked_cases_1_8": [
+        "CP-ID02-001",
+        "CP-ID02-007",
+        "CP-VM02-001",
+        "CP-VM04-002",
+        "CP-JOB03-001",
+        "CP-JOB03-002",
+        "CP-JOB03-003"
+      ],
+      "linked_cases_9_15": [
+        "DNS-01-001",
+        "DNS-01-007",
+        "DNS-01-008",
+        "DNS-01-009",
+        "DNS-01-010",
+        "DNS-01-011",
+        "DNS-01-012",
+        "DNS-01-013",
+        "MSG-01-006",
+        "UI-01-001",
+        "UI-01-002"
+      ],
+      "linked_cases": [
+        "CP-ID02-001",
+        "CP-ID02-007",
+        "CP-VM02-001",
+        "CP-VM04-002",
+        "CP-JOB03-001",
+        "CP-JOB03-002",
+        "CP-JOB03-003",
+        "DNS-01-001",
+        "DNS-01-007",
+        "DNS-01-008",
+        "DNS-01-009",
+        "DNS-01-010",
+        "DNS-01-011",
+        "DNS-01-012",
+        "DNS-01-013",
+        "MSG-01-006",
+        "UI-01-001",
+        "UI-01-002"
+      ],
+      "owner_tasks": [
+        "D01",
+        "D02",
+        "D04",
+        "D05",
+        "D10",
+        "D11",
+        "D16",
+        "D29",
+        "D32",
+        "D33",
+        "D35"
+      ],
+      "reviewer_task": "E02",
+      "required_envs": [
+        "local",
+        "live"
+      ]
+    },
+    {
+      "loop_id": "LOOP-03",
+      "title": "流量采集、重复缺失指标、超限告警与熔断锁、跨月恢复、连续确认倒计时竞争及受控销毁",
+      "source_clause": "REQUIREMENTS.md 15. 跨模块必测闭环 #3",
+      "involved_requirements": [
+        "NET-01",
+        "NET-02",
+        "NET-03",
+        "VM-03",
+        "API-01",
+        "UI-01",
+        "LOG-01",
+        "MSG-01"
+      ],
+      "steps": [
+        "采集进出双向流量并注入重复采样桶与缺失指标，核对精确到字节账本",
+        "触发阈值告警与超限自动关机熔断锁",
+        "分别通过定时排程、开放 API、批量动作与换 IP 尝试启动已熔断实例，验证全部入口服从锁拦截",
+        "模拟 UTC 跨月与跨月无新指标下的受控启动恢复",
+        "在独立测试实例上验证连续三次完整不同采样确认、销毁预告受理、倒计时期间取消与执行提交竞争、前置快照失败中止、同名实例替换代次校验及最终受控销毁"
+      ],
+      "verification_surfaces": [
+        "browser",
+        "api",
+        "database",
+        "cloud",
+        "audit",
+        "notification"
+      ],
+      "simulator_vs_live": {
+        "local": "可控 UTC 时钟与模拟器复现重复桶、缺失指标、跨月、取消/提交竞争、快照失败及同名替换",
+        "live": "在 F01 以极低测试流量阈值和真实采样验证受控熔断与真实受控销毁（后由 F07 复查清理）"
+      },
+      "assertions": [
+        "所有开机/重启/换 IP 入口均服从熔断锁拦截",
+        "无提前删除、无快照失败后继续删除、无同名替换误删旧机或新机",
+        "合格目标至多销毁一次，完整记录证据与审计日志，区分移除监控与销毁实例"
+      ],
+      "linked_cases_1_8": [
+        "CP-VM03-003",
+        "CP-VM03-004",
+        "CP-NET01-001",
+        "CP-NET01-002",
+        "CP-NET01-003",
+        "CP-NET02-001",
+        "CP-NET03-002",
+        "CP-NET03-004",
+        "CP-NET03-005",
+        "CP-NET03-006"
+      ],
+      "linked_cases_9_15": [
+        "MSG-01-009",
+        "UI-01-007",
+        "API-01-003",
+        "LOG-01-001"
+      ],
+      "linked_cases": [
+        "CP-VM03-003",
+        "CP-VM03-004",
+        "CP-NET01-001",
+        "CP-NET01-002",
+        "CP-NET01-003",
+        "CP-NET02-001",
+        "CP-NET03-002",
+        "CP-NET03-004",
+        "CP-NET03-005",
+        "CP-NET03-006",
+        "MSG-01-009",
+        "UI-01-007",
+        "API-01-003",
+        "LOG-01-001"
+      ],
+      "owner_tasks": [
+        "D03",
+        "D06",
+        "D07",
+        "D08",
+        "D24",
+        "D28",
+        "D30",
+        "D32"
+      ],
+      "reviewer_task": "E03",
+      "required_envs": [
+        "local",
+        "live"
+      ]
+    },
+    {
+      "loop_id": "LOOP-04",
+      "title": "定时销毁倒计时期间延期/撤权/保护/跨月、纯到期与流量隔离、关机延时证据与全渠道失败阻断",
+      "source_clause": "REQUIREMENTS.md 15. 跨模块必测闭环 #4",
+      "involved_requirements": [
+        "JOB-02",
+        "NET-03",
+        "MSG-01",
+        "VM-03",
+        "API-01",
+        "UI-01",
+        "LOG-01"
+      ],
+      "steps": [
+        "为实例配置带定时销毁规则并进入待销毁倒计时阶段",
+        "在倒计时期间分别测试: (1) 延长有效期; (2) 撤销用户授权; (3) 启用删除保护锁; (4) UTC 流量账期跨月",
+        "验证纯到期规则不因流量账期重置而错误延期或提前删除",
+        "验证关机后延迟销毁在流量证据充分与证据不足（缺口/超时）下的分支判定",
+        "注入所有预告通知渠道均失败场景，验证销毁被阻断并告警"
+      ],
+      "verification_surfaces": [
+        "browser",
+        "api",
+        "database",
+        "cloud",
+        "audit",
+        "notification"
+      ],
+      "simulator_vs_live": {
+        "local": "可控 UTC 时钟（含夏令时/跨月）、DND 与全部通知失败注入验证状态转移与策略版本",
+        "live": "在 F01 验证到期提醒通知、倒计时取消与安全执行分支"
+      },
+      "assertions": [
+        "延期/撤权/启用保护均实时中止或更新策略版本，不按过期旧策略误删",
+        "纯到期策略独立于流量账期切换",
+        "停机延时销毁证据不足时严禁删除；预告渠道全部失败时 DeleteInstance 调用次数为 0"
+      ],
+      "linked_cases_1_8": [
+        "CP-VM03-002",
+        "CP-NET03-005",
+        "CP-NET03-007",
+        "CP-NET03-008",
+        "CP-JOB02-002",
+        "CP-JOB02-003"
+      ],
+      "linked_cases_9_15": [
+        "MSG-01-008",
+        "MSG-01-009",
+        "UI-01-002",
+        "API-01-007"
+      ],
+      "linked_cases": [
+        "CP-VM03-002",
+        "CP-NET03-005",
+        "CP-NET03-007",
+        "CP-NET03-008",
+        "CP-JOB02-002",
+        "CP-JOB02-003",
+        "MSG-01-008",
+        "MSG-01-009",
+        "UI-01-002",
+        "API-01-007"
+      ],
+      "owner_tasks": [
+        "D09",
+        "D16",
+        "D25",
+        "D28",
+        "D30",
+        "D33"
+      ],
+      "reviewer_task": "E04",
+      "required_envs": [
+        "local",
+        "live"
+      ]
+    },
+    {
+      "loop_id": "LOOP-05",
+      "title": "关键步骤断云/断库/强杀执行器与备份恢复，校验状态收敛、操作次数及禁止复活已撤权访问或旧动作",
+      "source_clause": "REQUIREMENTS.md 15. 跨模块必测闭环 #5",
+      "involved_requirements": [
+        "JOB-01",
+        "RT-01",
+        "LOG-01",
+        "OPS-02",
+        "ID-02",
+        "ID-03",
+        "VM-01",
+        "VM-03",
+        "JOB-03",
+        "MSG-01"
+      ],
+      "steps": [
+        "在创建实例、换 IP、销毁及通知发送的云端受理后、数据库提交前或租约过期窗口注入断网、断库与进程强杀",
+        "启动双执行器验证租约互斥、基于操作 ID/标签/ARN 的未知结果核验及非幂等调用零盲目重放",
+        "生成含活跃会话、API 令牌及旧任务的加密备份后执行用户撤权",
+        "从旧备份在隔离环境还原并执行恢复后对账，随后重新启用调度器"
+      ],
+      "verification_surfaces": [
+        "browser",
+        "api",
+        "database",
+        "cloud",
+        "audit",
+        "notification"
+      ],
+      "simulator_vs_live": {
+        "local": "确定性模拟器严格审计云端 API 调用序列，确保创建/删除/换 IP 至多执行 1 次；Postgres 断库与强杀双执行器恢复",
+        "live": "在 F01 结合受控运行清单核验最终 AWS 云端真实资源与预算一致"
+      },
+      "assertions": [
+        "非幂等云端调用绝不盲目重放，无法自动确认的操作进入人工核验待处理状态",
+        "配额预留与账本在失败/取消/恢复后准确释放或收敛",
+        "恢复旧备份后原会话/令牌/确认凭证全部失效，未确认撤权保持冻结，过期旧任务绝不自动重放"
+      ],
+      "linked_cases_1_8": [
+        "CP-RT01-007",
+        "CP-RT01-008",
+        "CP-ID02-008",
+        "CP-ID03-002",
+        "CP-VM01-003",
+        "CP-VM03-003",
+        "CP-JOB01-001",
+        "CP-JOB01-003",
+        "CP-JOB03-003"
+      ],
+      "linked_cases_9_15": [
+        "MSG-01-010",
+        "LOG-01-001",
+        "LOG-01-003",
+        "OPS-02-002",
+        "OPS-02-003",
+        "OPS-02-004"
+      ],
+      "linked_cases": [
+        "CP-RT01-007",
+        "CP-RT01-008",
+        "CP-ID02-008",
+        "CP-ID03-002",
+        "CP-VM01-003",
+        "CP-VM03-003",
+        "CP-JOB01-001",
+        "CP-JOB01-003",
+        "CP-JOB03-003",
+        "MSG-01-010",
+        "LOG-01-001",
+        "LOG-01-003",
+        "OPS-02-002",
+        "OPS-02-003",
+        "OPS-02-004"
+      ],
+      "owner_tasks": [
+        "B02",
+        "B08",
+        "C06",
+        "C07",
+        "C09",
+        "C12",
+        "D29",
+        "D32"
+      ],
+      "reviewer_task": "E05",
+      "required_envs": [
+        "local",
+        "live",
+        "operations"
+      ]
+    },
+    {
+      "loop_id": "LOOP-06",
+      "title": "五种 DNS 适配器、五种通知渠道全量真实收发及 Credits/成本/预算同口径对账",
+      "source_clause": "REQUIREMENTS.md 15. 跨模块必测闭环 #6",
+      "involved_requirements": [
+        "DNS-01",
+        "MSG-01",
+        "COST-01",
+        "API-01",
+        "LOG-01",
+        "UI-01",
+        "ID-03"
+      ],
+      "steps": [
+        "依次在独立测试区域对 Cloudflare、Route 53、阿里云 DNS、腾讯云 DNSPod 与自定义 DNS Webhook 执行写入、回读、更新与撤回",
+        "依次对 Telegram、Bark、Email、Discord 与自定义消息 Webhook 执行真实发送并核对接收端回执与内容脱敏",
+        "验证 DNS Webhook 与消息 Webhook 密钥与用途完全隔离",
+        "对账 Cost Explorer 成本/预测、AWS Budgets 及 Billing GetCredits（覆盖有数据、空结果与 AccessDeniedException；若测试账号无可用赠金则对真实空结果留证并用固定响应补测正金额分支）"
+      ],
+      "verification_surfaces": [
+        "browser",
+        "api",
+        "database",
+        "cloud",
+        "audit",
+        "notification"
+      ],
+      "simulator_vs_live": {
+        "local": "全套 5 DNS + 5 消息契约服务测试及 Credits 三分支（正值/空值/拒绝）固定响应回归",
+        "live": "在专用测试域名、五种通知接收端与测试 AWS 账单账号逐项真实联调并留存脱敏回执（缺项记 BLOCKED）"
+      },
+      "assertions": [
+        "5 种 DNS 适配器与 5 种通知渠道逐一通过契约与真实联调，未授权 DNS 记录零改动",
+        "费用与预算使用相同 UTC 区间、币种与成本口径与 AWS 源账单一致",
+        "缺失与零值清晰区分，严禁以 0 填补未知账单/余额字段"
+      ],
+      "linked_cases_1_8": [
+        "CP-ID03-004"
+      ],
+      "linked_cases_9_15": [
+        "DNS-01-001",
+        "DNS-01-002",
+        "DNS-01-003",
+        "DNS-01-004",
+        "DNS-01-005",
+        "DNS-01-006",
+        "DNS-01-013",
+        "COST-01-001",
+        "COST-01-002",
+        "COST-01-003",
+        "MSG-01-001",
+        "MSG-01-002",
+        "MSG-01-003",
+        "MSG-01-004",
+        "MSG-01-005",
+        "UI-01-002"
+      ],
+      "linked_cases": [
+        "CP-ID03-004",
+        "DNS-01-001",
+        "DNS-01-002",
+        "DNS-01-003",
+        "DNS-01-004",
+        "DNS-01-005",
+        "DNS-01-006",
+        "DNS-01-013",
+        "COST-01-001",
+        "COST-01-002",
+        "COST-01-003",
+        "MSG-01-001",
+        "MSG-01-002",
+        "MSG-01-003",
+        "MSG-01-004",
+        "MSG-01-005",
+        "UI-01-002"
+      ],
+      "owner_tasks": [
+        "D10",
+        "D11",
+        "D12",
+        "D13",
+        "D14",
+        "D15",
+        "D16",
+        "D17",
+        "D18",
+        "D19",
+        "D20",
+        "D21",
+        "D22",
+        "D33"
+      ],
+      "reviewer_task": "E06",
+      "required_envs": [
+        "local",
+        "live"
+      ]
+    }
+  ]
+}

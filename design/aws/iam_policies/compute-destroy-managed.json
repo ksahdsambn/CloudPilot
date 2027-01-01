@@ -1,0 +1,30 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LightsailDestroyManagedComputeAndNetwork",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:DeleteInstance",
+        "lightsail:ReleaseStaticIp",
+        "lightsail:DeleteInstanceSnapshot",
+        "lightsail:DeleteDisk",
+        "lightsail:DeleteDiskSnapshot",
+        "lightsail:DeleteKeyPair"
+      ],
+      "Resource": [
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:StaticIp/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/${MANAGED_PREFIX}*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:KeyPair/${MANAGED_PREFIX}*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ManagedBy": "CloudPilot"
+        }
+      }
+    }
+  ]
+}

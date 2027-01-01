@@ -1,0 +1,32 @@
+[package]
+name = "cp-bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+description = "Task B11: Fixed-seed benchmark seed/load generator, sampler, quantile calculator (PERF-01)"
+
+[lib]
+name = "cp_bench"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cp-bench"
+path = "src/main.rs"
+
+[dependencies]
+cp-core.workspace = true
+cp-db.workspace = true
+cp-sim.workspace = true
+
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true

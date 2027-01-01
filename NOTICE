@@ -1,0 +1,10 @@
+CloudPilot
+Copyright 2026 CloudPilot Contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes original and derivative domain logic concepts and
+reference algorithms ported and adapted from CloudFuse
+(https://github.com/imengying/CloudFuse, commit 3f2c97d1385a3899900b094575c923213d20c66e),
+which is licensed under the MIT License. See THIRD_PARTY_LICENSES for the
+verbatim upstream license text.
