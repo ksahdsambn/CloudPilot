@@ -130,16 +130,22 @@ pub fn execute_live_suite_blocking(
     test_domain: &str,
     creds: &LiveAwsCredentials,
 ) -> Result<BTreeMap<String, LiveCaseOutcome>> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    Ok(rt.block_on(execute_live_suite_async(
-        live_manifest,
-        manifest_path,
-        sts_role_arn,
-        test_domain,
-        creds,
-    )))
+    std::thread::scope(|s| {
+        s.spawn(|| -> Result<BTreeMap<String, LiveCaseOutcome>> {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            Ok(rt.block_on(execute_live_suite_async(
+                live_manifest,
+                manifest_path,
+                sts_role_arn,
+                test_domain,
+                creds,
+            )))
+        })
+        .join()
+        .map_err(|_| anyhow::anyhow!("live suite worker thread panicked"))?
+    })
 }
 
 async fn execute_live_suite_async(
@@ -1578,10 +1584,16 @@ pub fn cleanup_live_aws_resources_blocking(
     manifest: &mut LiveManifest,
     creds: &LiveAwsCredentials,
 ) -> Result<Vec<String>> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?;
-    rt.block_on(cleanup_live_aws_resources_async(manifest, creds))
+    std::thread::scope(|s| {
+        s.spawn(|| -> Result<Vec<String>> {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            rt.block_on(cleanup_live_aws_resources_async(manifest, creds))
+        })
+        .join()
+        .map_err(|_| anyhow::anyhow!("live cleanup worker thread panicked"))?
+    })
 }
 
 async fn cleanup_live_aws_resources_async(
