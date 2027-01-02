@@ -1,15 +1,41 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import { consoleApi } from '../api'
+import ConsoleSubnav, { type ConsoleSubnavTab } from '../components/ConsoleSubnav.vue'
 import '../console.css'
-import { formatDateTime, formatUtcDateTime } from '../helpers'
+import { copyToClipboard, formatDateTime, formatUtcDateTime } from '../helpers'
 
 const auth = useAuthStore()
+const route = useRoute()
+const router = useRouter()
 const isSuperAdmin = computed(() => auth.isSuperAdmin.value)
 const userTimezone = computed(() => auth.state.user?.timezone || 'Asia/Shanghai')
+
+function queryStr(key: string): string {
+  const raw = route.query[key]
+  return typeof raw === 'string' ? raw : ''
+}
+
+const logTabs = computed<ConsoleSubnavTab[]>(() => {
+  const base: ConsoleSubnavTab[] = [
+    { label: '操作审计日志', to: '/logs/audit' },
+    { label: '登录与安全事件', to: '/logs/logins' },
+  ]
+  if (isSuperAdmin.value) {
+    base.push(
+      { label: '云 API 调用日志', to: '/logs/cloud-api' },
+      { label: '系统组件日志', to: '/logs/system' },
+    )
+  }
+  return base
+})
 
 const loading = ref(true)
 const exporting = ref(false)
@@ -17,25 +43,27 @@ const localError = ref<ApiError | null>(null)
 const items = ref<ApiSchemas['AuditLogItem'][]>([])
 const pagination = ref<ApiSchemas['PaginationMeta'] | null>(null)
 const cursorStack = ref<string[]>([])
-const currentCursor = ref<string | undefined>(undefined)
+const currentCursor = ref<string | undefined>(queryStr('cursor') || undefined)
 
-// Filters
-const filterAction = ref('')
-const filterActor = ref('')
-const filterResourceId = ref('')
-const filterRequestId = ref('')
-const filterResult = ref('')
-const filterStart = ref('')
-const filterEnd = ref('')
-const sortDir = ref<'asc' | 'desc'>('desc')
+// Filters (restored from route query)
+const filterAction = ref(queryStr('action'))
+const filterActor = ref(queryStr('actor'))
+const filterResourceId = ref(queryStr('resource_id'))
+const filterRequestId = ref(queryStr('request_id'))
+const filterResult = ref(queryStr('result'))
+const filterStart = ref(queryStr('start'))
+const filterEnd = ref(queryStr('end'))
+const sortDir = ref<'asc' | 'desc'>(queryStr('sort_dir') === 'asc' ? 'asc' : 'desc')
 const expandedId = ref<string | null>(null)
 
 // Export
 const exportFormat = ref<'csv' | 'jsonl'>('csv')
 const exportJob = ref<ApiSchemas['LogExportJob'] | null>(null)
 
+const hasLocalActorFilter = computed(() => isSuperAdmin.value && Boolean(filterActor.value.trim()))
+
 const visibleItems = computed(() => {
-  if (!isSuperAdmin.value || !filterActor.value.trim()) return items.value
+  if (!hasLocalActorFilter.value) return items.value
   const needle = filterActor.value.trim().toLowerCase()
   return items.value.filter(
     (it) =>
@@ -43,6 +71,20 @@ const visibleItems = computed(() => {
       (it.beneficiary_user_id ?? '').toLowerCase().includes(needle),
   )
 })
+
+function syncRouteQuery(cursor?: string) {
+  const nextQuery: Record<string, string> = {}
+  if (filterAction.value.trim()) nextQuery.action = filterAction.value.trim()
+  if (isSuperAdmin.value && filterActor.value.trim()) nextQuery.actor = filterActor.value.trim()
+  if (filterResourceId.value.trim()) nextQuery.resource_id = filterResourceId.value.trim()
+  if (filterRequestId.value.trim()) nextQuery.request_id = filterRequestId.value.trim()
+  if (filterResult.value) nextQuery.result = filterResult.value
+  if (filterStart.value) nextQuery.start = filterStart.value
+  if (filterEnd.value) nextQuery.end = filterEnd.value
+  if (sortDir.value !== 'desc') nextQuery.sort_dir = sortDir.value
+  if (cursor) nextQuery.cursor = cursor
+  void router.replace({ query: nextQuery })
+}
 
 function toIsoOrUndefined(localVal: string): string | undefined {
   const trimmed = localVal.trim()
@@ -79,6 +121,7 @@ async function loadLogs(cursor?: string) {
 
 function applyFilters() {
   cursorStack.value = []
+  syncRouteQuery(undefined)
   void loadLogs(undefined)
 }
 
@@ -113,38 +156,45 @@ async function triggerExport() {
 function nextPage() {
   if (!pagination.value?.next_cursor) return
   cursorStack.value.push(currentCursor.value ?? '')
+  syncRouteQuery(pagination.value.next_cursor)
   void loadLogs(pagination.value.next_cursor)
 }
 
 function prevPage() {
   if (cursorStack.value.length === 0) return
   const prev = cursorStack.value.pop()
+  syncRouteQuery(prev || undefined)
   void loadLogs(prev || undefined)
 }
 
+watch(filterActor, () => {
+  if (isSuperAdmin.value) {
+    syncRouteQuery(currentCursor.value)
+  }
+})
+
 onMounted(() => {
-  void loadLogs()
+  void loadLogs(currentCursor.value)
 })
 </script>
 
 <template>
-  <section class="cp-console-page" data-testid="audit-logs-page">
-    <header class="cp-console-header">
-      <div class="cp-console-title-group">
+  <section class="cp-page" data-testid="audit-logs-page">
+    <PageHeader
+      title="操作审计日志"
+      :count="visibleItems.length"
+      :subtitle="
+        isSuperAdmin
+          ? '按时间、操作人、动作、资源代次、Request ID 与结果检索全局审计流水（已脱敏）'
+          : '仅展示本人操作及本人名下资源的脱敏审计记录'
+      "
+    >
+      <template #badge>
         <span class="cp-badge cp-badge-primary">
-          {{ isSuperAdmin ? '全量审计日志' : '个人作用域审计日志' }}
+          {{ isSuperAdmin ? '全量审计日志' : '个人作用域' }}
         </span>
-        <h1>操作审计日志</h1>
-        <p class="cp-console-subtitle">
-          <template v-if="isSuperAdmin">
-            按时间、操作人、动作、资源代次、Request ID 与结果检索全局审计流水，支持脱敏导出。
-          </template>
-          <template v-else>
-            仅展示本人操作及本人名下资源的脱敏审计记录，支持筛选与个人范围导出。
-          </template>
-        </p>
-      </div>
-      <div class="cp-console-actions">
+      </template>
+      <template #actions>
         <select v-model="exportFormat" class="cp-input-inline" aria-label="导出格式" data-testid="audit-export-format">
           <option value="csv">CSV</option>
           <option value="jsonl">JSONL</option>
@@ -156,17 +206,13 @@ onMounted(() => {
           data-testid="audit-export-btn"
           @click="triggerExport"
         >
-          {{ exporting ? '导出中…' : '导出日志' }}
+          <CpIcon name="download" :size="16" />
+          <span>{{ exporting ? '导出中…' : '导出日志' }}</span>
         </button>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
-    <nav class="cp-tabs" aria-label="日志中心导航">
-      <router-link class="cp-tab-btn active" to="/logs/audit">操作审计日志</router-link>
-      <router-link class="cp-tab-btn" to="/logs/logins">登录与安全事件</router-link>
-      <router-link v-if="isSuperAdmin" class="cp-tab-btn" to="/logs/cloud-api">云 API 调用日志</router-link>
-      <router-link v-if="isSuperAdmin" class="cp-tab-btn" to="/logs/system">系统组件日志</router-link>
-    </nav>
+    <ConsoleSubnav :tabs="logTabs" aria-label="日志中心导航" />
 
     <div v-if="exportJob" class="cp-notice-box cp-notice-success" data-testid="audit-export-result">
       <div class="cp-mobile-card-row" style="align-items: center">
@@ -189,7 +235,10 @@ onMounted(() => {
         <input id="audit-action" v-model="filterAction" type="text" class="cp-input-inline" placeholder="例如 instance.stop" data-testid="audit-filter-action" />
       </div>
       <div v-if="isSuperAdmin" class="cp-field-group">
-        <label for="audit-actor">操作者 / 受益人 ID</label>
+        <label for="audit-actor">
+          操作者 / 受益人 ID
+          <span class="cp-badge" style="margin-left: 4px" data-testid="audit-local-filter-badge">本页筛选</span>
+        </label>
         <input id="audit-actor" v-model="filterActor" type="text" class="cp-input-inline" placeholder="user_..." data-testid="audit-filter-actor" />
       </div>
       <div class="cp-field-group">
@@ -237,10 +286,30 @@ onMounted(() => {
       @dismiss="localError = null"
     />
 
-    <div class="cp-card">
-      <div v-if="loading && items.length === 0" class="cp-empty-state">正在加载审计日志…</div>
-      <div v-else-if="visibleItems.length === 0" class="cp-empty-state" data-testid="audit-empty">
-        暂无匹配的审计日志记录。
+    <div v-if="loading && items.length === 0" class="cp-form-stack" aria-busy="true">
+      <div v-for="n in 4" :key="n" class="cp-skeleton-row" />
+    </div>
+
+    <EmptyState
+      v-else-if="items.length === 0"
+      icon="logs"
+      title="暂无匹配的审计日志记录"
+      description="请调整时间区间、动作或结果筛选条件后重试。"
+      data-testid="audit-empty"
+    />
+
+    <div v-else class="cp-table-card">
+      <div v-if="visibleItems.length === 0" style="padding: 16px">
+        <EmptyState
+          icon="logs"
+          title="本页筛选无匹配记录"
+          :description="
+            pagination?.has_more
+              ? '当前页未命中本页筛选条件，可翻页继续查找或清空操作者筛选。'
+              : '当前页未命中操作者筛选条件，请调整或清空筛选条件。'
+          "
+          data-testid="audit-empty"
+        />
       </div>
 
       <template v-else>
@@ -259,7 +328,7 @@ onMounted(() => {
             <tbody>
               <template v-for="row in visibleItems" :key="row.id">
                 <tr :data-testid="`audit-row-${row.id}`">
-                  <td :title="formatUtcDateTime(row.occurred_at)">
+                  <td class="cp-num" :title="formatUtcDateTime(row.occurred_at)">
                     {{ formatDateTime(row.occurred_at, userTimezone) }}
                   </td>
                   <td>
@@ -267,9 +336,9 @@ onMounted(() => {
                     <div class="cp-field-help">{{ row.entrypoint }} · {{ row.source_ip }} · {{ row.duration_ms }}ms</div>
                   </td>
                   <td>
-                    <div v-if="row.actor_user_id">操作人：<code>{{ row.actor_user_id }}</code></div>
+                    <div v-if="row.actor_user_id">操作人：<code class="cp-mono">{{ row.actor_user_id }}</code></div>
                     <div v-if="row.resource_id" class="cp-field-help">
-                      {{ row.resource_type }}: <code>{{ row.resource_id }}</code>
+                      {{ row.resource_type }}: <code class="cp-mono">{{ row.resource_id }}</code>
                       <span v-if="row.resource_generation !== null && row.resource_generation !== undefined">
                         (gen {{ row.resource_generation }})
                       </span>
@@ -288,22 +357,35 @@ onMounted(() => {
                     </span>
                   </td>
                   <td>
-                    <div><code>{{ row.request_id }}</code></div>
-                    <div v-if="row.aws_request_id" class="cp-field-help">AWS: <code>{{ row.aws_request_id }}</code></div>
+                    <div class="cp-row-actions">
+                      <code class="cp-mono">{{ row.request_id }}</code>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm cp-btn-ghost"
+                        aria-label="复制 Request ID"
+                        @click="copyToClipboard(row.request_id)"
+                      >
+                        <CpIcon name="copy" :size="14" />
+                      </button>
+                    </div>
+                    <div v-if="row.aws_request_id" class="cp-field-help">AWS: <code class="cp-mono">{{ row.aws_request_id }}</code></div>
                   </td>
                   <td>
                     <button
                       type="button"
                       class="cp-btn cp-btn-sm"
+                      :aria-expanded="expandedId === row.id"
+                      :data-testid="`audit-expand-${row.id}`"
                       @click="expandedId = expandedId === row.id ? null : row.id"
                     >
                       {{ expandedId === row.id ? '收起' : '证据/状态' }}
                     </button>
                   </td>
                 </tr>
-                <tr v-if="expandedId === row.id">
+                <tr v-if="expandedId === row.id" :data-testid="`audit-detail-${row.id}`">
                   <td colspan="6">
                     <pre class="cp-code-box">{{ JSON.stringify({
+                      request_id: row.request_id,
                       policy_id: row.policy_id,
                       threshold_evidence: row.threshold_evidence,
                       before_state: row.before_state,
@@ -316,31 +398,68 @@ onMounted(() => {
           </table>
         </div>
 
-        <div class="cp-mobile-cards">
+        <div class="cp-mobile-cards" style="padding: 12px">
           <article v-for="row in visibleItems" :key="`m-${row.id}`" class="cp-mobile-card">
             <div class="cp-mobile-card-row">
               <strong>{{ row.action }}</strong>
               <span class="cp-badge">{{ row.result }}</span>
             </div>
             <div class="cp-mobile-card-row">
-              <span>{{ formatDateTime(row.occurred_at, userTimezone) }}</span>
-              <code>{{ row.request_id }}</code>
+              <span class="cp-num">{{ formatDateTime(row.occurred_at, userTimezone) }}</span>
+              <code class="cp-mono">{{ row.request_id }}</code>
             </div>
             <div v-if="row.resource_id" class="cp-field-help">
               {{ row.resource_type }}: {{ row.resource_id }}
             </div>
+            <div class="cp-row-actions">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm"
+                :aria-expanded="expandedId === row.id"
+                :data-testid="`audit-mobile-expand-${row.id}`"
+                @click="expandedId = expandedId === row.id ? null : row.id"
+              >
+                {{ expandedId === row.id ? '收起详情' : '查看证据/状态' }}
+              </button>
+            </div>
+            <pre v-if="expandedId === row.id" class="cp-code-box" style="margin-top: 8px">{{ JSON.stringify({
+              request_id: row.request_id,
+              policy_id: row.policy_id,
+              threshold_evidence: row.threshold_evidence,
+              before_state: row.before_state,
+              after_state: row.after_state,
+            }, null, 2) }}</pre>
           </article>
         </div>
+      </template>
 
-        <div class="cp-row-actions" style="margin-top: 12px; justify-content: flex-end">
-          <button type="button" class="cp-btn cp-btn-sm" :disabled="cursorStack.length === 0" data-testid="audit-prev-btn" @click="prevPage">
+      <div class="cp-pagination" style="padding: 12px 16px">
+        <span class="cp-field-help cp-num">
+          本页 {{ visibleItems.length }}<template v-if="hasLocalActorFilter"> / {{ items.length }}</template> 条记录
+          <span v-if="hasLocalActorFilter" class="cp-badge" style="margin-left: 6px">本页筛选</span>
+        </span>
+        <div class="cp-pagination-pages">
+          <button
+            type="button"
+            class="cp-pagination-btn"
+            :disabled="cursorStack.length === 0"
+            data-testid="audit-prev-btn"
+            @click="prevPage"
+          >
             上一页
           </button>
-          <button type="button" class="cp-btn cp-btn-sm" :disabled="!pagination?.has_more" data-testid="audit-next-btn" @click="nextPage">
+          <span class="cp-pagination-btn is-active" aria-current="page">{{ cursorStack.length + 1 }}</span>
+          <button
+            type="button"
+            class="cp-pagination-btn"
+            :disabled="!pagination?.has_more"
+            data-testid="audit-next-btn"
+            @click="nextPage"
+          >
             下一页
           </button>
         </div>
-      </template>
+      </div>
     </div>
   </section>
 </template>

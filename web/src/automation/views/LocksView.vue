@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import AutomationModal from '../components/AutomationModal.vue'
 import AutomationSubnav from '../components/AutomationSubnav.vue'
 import { automationApi } from '../api'
@@ -144,7 +146,7 @@ async function submitLock() {
 }
 
 async function releaseLock(item: ApiSchemas['MaintenanceLock']) {
-  if (!canWrite.value || !item.active) return
+  if (!canReleaseLock(item)) return
   localError.value = null
   try {
     await automationApi.releaseMaintenanceLock(item.id)
@@ -153,6 +155,47 @@ async function releaseLock(item: ApiSchemas['MaintenanceLock']) {
   } catch (err) {
     localError.value = err instanceof ApiError ? err : null
   }
+}
+
+function canReleaseLock(item: ApiSchemas['MaintenanceLock']): boolean {
+  if (!canWrite.value || !item.active) return false
+  if (isAdmin.value) return true
+  if (item.created_by && auth.state.user?.id && item.created_by !== auth.state.user.id) {
+    return false
+  }
+  return true
+}
+
+function releaseGuardReason(item: ApiSchemas['MaintenanceLock']): string | undefined {
+  if (!canWrite.value) return undefined
+  if (!item.active) return '该锁已处于解除状态'
+  if (!isAdmin.value && item.created_by && auth.state.user?.id && item.created_by !== auth.state.user.id) {
+    return '解除受限：非本人施加的管理员/他人锁定，仅超级管理员或锁创建者可解除'
+  }
+  return undefined
+}
+
+function blockedActionsForLock(lockType: ApiSchemas['MaintenanceLock']['lock_type']): string[] {
+  if (lockType === 'maintenance') {
+    return ['定时开机 (start)', '自动换 IP (rotate_ip)', '周期调度变更']
+  }
+  return ['定时开机 (start)', '自动换 IP (rotate_ip)']
+}
+
+const activeMaintenanceCount = computed(
+  () => locks.value.filter((l) => l.active && l.lock_type === 'maintenance').length,
+)
+const activeManualStopCount = computed(
+  () => locks.value.filter((l) => l.active && l.lock_type === 'manual_stop').length,
+)
+const hasActiveFilters = computed(
+  () => searchText.value.trim() !== '' || typeFilter.value !== 'all' || activeFilter.value !== 'all',
+)
+
+function clearFilters() {
+  searchText.value = ''
+  typeFilter.value = 'all'
+  activeFilter.value = 'all'
 }
 
 function formatInstance(id: string): string {
@@ -166,21 +209,24 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="cp-auto-page" data-testid="locks-view">
-    <AutomationSubnav />
-
-    <header class="cp-auto-header">
-      <div class="cp-auto-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="锁列表" />
-        <h1>人工停机与维护锁</h1>
-        <p class="cp-auto-subtitle">
-          设定与显式解除人工停机锁（<code>manual_stop</code>）及维护锁（<code>maintenance</code>），拦截定时开机与自动换 IP。
-          {{ isAdmin ? '（管理员可管理全量实例锁；普通用户不可解除管理员锁）' : '（仅管理本人名下实例锁）' }}
-        </p>
-      </div>
-      <div class="cp-auto-actions">
-        <button type="button" class="cp-btn" data-testid="refresh-locks-btn" :disabled="loading" @click="loadData">
-          刷新
+  <section class="cp-page cp-auto-page" data-testid="locks-view">
+    <PageHeader
+      title="人工停机与维护锁"
+      :count="locks.length"
+      count-label="锁记录总数"
+      :subtitle="`设定与显式解除人工停机锁（manual_stop）及维护锁（maintenance），拦截定时开机与自动换 IP。${isAdmin ? '（管理员可管理全量实例锁；普通用户不可解除管理员锁）' : '（仅管理本人名下实例锁）'}`"
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn"
+          data-testid="refresh-locks-btn"
+          :disabled="loading"
+          :aria-busy="loading"
+          @click="loadData"
+        >
+          <CpIcon name="refresh" :size="16" />
+          <span>刷新</span>
         </button>
         <DisabledActionHint
           id="create-lock-hint"
@@ -197,12 +243,15 @@ onMounted(() => {
               :title="title"
               @click="openCreateModal"
             >
-              + 施加停机/维护锁
+              <CpIcon name="lock" :size="16" />
+              <span>施加停机/维护锁</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
+
+    <AutomationSubnav />
 
     <ErrorBanner :error="localError" allow-retry :retrying="loading" @dismiss="localError = null" @retry="loadData" />
 
@@ -210,11 +259,40 @@ onMounted(() => {
       {{ notice }}
     </div>
 
+    <!-- Distinction cards: Maintenance Lock vs Manual Stop Lock -->
+    <div class="cp-grid-2" data-testid="lock-types-distinction">
+      <div class="cp-card-compact">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px">
+          <div style="display: inline-flex; align-items: center; gap: 8px">
+            <CpIcon name="shield" :size="20" />
+            <strong>维护锁（maintenance）</strong>
+          </div>
+          <span class="cp-badge cp-badge-primary cp-num">生效中 {{ activeMaintenanceCount }}</span>
+        </div>
+        <p class="cp-field-help" style="margin: 0">
+          用于内核升级、磁盘维护或计划停服窗口；阻断定时开机、自动换 IP 与周期调度变更，建议配置 <code class="cp-mono">expires_at</code> 自动失效时间。
+        </p>
+      </div>
+
+      <div class="cp-card-compact">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px">
+          <div style="display: inline-flex; align-items: center; gap: 8px">
+            <CpIcon name="lock" :size="20" />
+            <strong>人工停机锁（manual_stop）</strong>
+          </div>
+          <span class="cp-badge cp-badge-warning cp-num">生效中 {{ activeManualStopCount }}</span>
+        </div>
+        <p class="cp-field-help" style="margin: 0">
+          用于人工主动停机保护，防止定时策略或换 IP 任务自动拉起实例；未设失效时间时永久有效直至权限允许的操作者显式解除。
+        </p>
+      </div>
+    </div>
+
     <!-- 5-tier priority matrix -->
     <div class="cp-card" data-testid="lock-priority-card">
       <h2 style="margin: 0 0 8px; font-size: 16px">5 级动作与锁优先级说明（JOB-02 / NET-03）</h2>
       <p class="cp-field-help" style="margin-bottom: 10px">
-        高优先级锁恒覆盖低优先级自动化策略；未设置 <code>expires_at</code> 的人工锁永不自动过期，需显式解除。
+        高优先级锁恒覆盖低优先级自动化策略；未设置 <code class="cp-mono">expires_at</code> 的人工锁永不自动过期，需显式解除。
       </p>
       <ol class="cp-tier-list">
         <li v-for="t in LOCK_PRIORITY_TIERS" :key="t.tier" class="cp-tier-item">
@@ -234,8 +312,8 @@ onMounted(() => {
           <label for="lock-type-filter">锁类型</label>
           <select id="lock-type-filter" v-model="typeFilter" class="cp-select" data-testid="locks-type-filter">
             <option value="all">全部类型</option>
-            <option value="manual_stop">人工停机锁</option>
-            <option value="maintenance">维护锁</option>
+            <option value="manual_stop">人工停机锁 (manual_stop)</option>
+            <option value="maintenance">维护锁 (maintenance)</option>
           </select>
         </div>
         <div class="cp-filter-item">
@@ -246,75 +324,164 @@ onMounted(() => {
             <option value="released">已解除</option>
           </select>
         </div>
+        <div v-if="hasActiveFilters" style="display: flex; align-items: flex-end">
+          <button type="button" class="cp-btn cp-btn-ghost" @click="clearFilters">清除筛选</button>
+        </div>
       </div>
     </div>
 
-    <div v-if="loading" class="cp-card" aria-busy="true">
-      <div class="cp-skeleton-line" style="width: 65%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 80%" />
+    <div v-if="loading" class="cp-skeleton-card" aria-busy="true" aria-label="正在加载人工停机与维护锁">
+      <div class="cp-skeleton-line" style="width: 44%" />
+      <div class="cp-skeleton-row" />
+      <div class="cp-skeleton-row" />
     </div>
 
-    <div v-else-if="filteredLocks.length === 0" class="cp-card cp-empty-state" data-testid="locks-empty">
-      <p>暂无人工停机锁或维护锁记录。</p>
-    </div>
+    <EmptyState
+      v-else-if="filteredLocks.length === 0"
+      icon="lock"
+      :title="locks.length === 0 ? '暂无人工停机锁或维护锁记录' : '暂无匹配的锁定记录'"
+      :description="
+        locks.length === 0
+          ? '当需要对实例进行维护或阻止自动开机/换 IP 时，可点击右上角施加停机锁或维护锁。'
+          : '请调整锁类型、状态或搜索条件。'
+      "
+      data-testid="locks-empty"
+    >
+      <template #actions>
+        <button v-if="hasActiveFilters" type="button" class="cp-btn" @click="clearFilters">清除筛选</button>
+        <button
+          v-else-if="canWrite"
+          type="button"
+          class="cp-btn cp-btn-primary"
+          @click="openCreateModal"
+        >
+          <CpIcon name="lock" :size="16" />
+          <span>施加停机/维护锁</span>
+        </button>
+      </template>
+    </EmptyState>
 
-    <div v-else class="cp-card cp-table-wrap">
-      <table class="cp-table" data-testid="locks-table">
-        <thead>
-          <tr>
-            <th>锁 ID</th>
-            <th>目标实例</th>
-            <th>锁类型</th>
-            <th>原因</th>
-            <th>失效时间（UTC）</th>
-            <th>状态与创建时间</th>
-            <th>操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="item in filteredLocks" :key="item.id" :data-testid="`lock-row-${item.id}`">
-            <td><code>{{ item.id }}</code></td>
-            <td>{{ formatInstance(item.instance_id) }}</td>
-            <td>
-              <span class="cp-badge cp-badge-warning">{{ LOCK_TYPE_LABELS[item.lock_type] }}</span>
-            </td>
-            <td>{{ item.reason }}</td>
-            <td>
-              <span v-if="item.expires_at">{{ formatUtcDateTime(item.expires_at) }}</span>
-              <span v-else class="cp-field-help">永不过期（需人工解除）</span>
-            </td>
-            <td>
-              <span class="cp-badge" :class="item.active ? 'cp-badge-danger' : 'cp-badge-success'">
-                {{ item.active ? '🔒 生效中' : '✓ 已解除' }}
-              </span>
-              <div class="cp-field-help">{{ formatUtcDateTime(item.created_at) }}</div>
-            </td>
-            <td>
-              <DisabledActionHint
-                :id="`release-lock-${item.id}`"
-                :disabled="!canWrite || !item.active"
-                :reason-code="!canWrite ? 'READONLY_OR_INSUFFICIENT_SCOPE' : undefined"
-                :reason="!canWrite ? undefined : '该锁已处于解除状态'"
-              >
-                <template #default="{ describedBy, title, disabled }">
-                  <button
-                    type="button"
-                    class="cp-btn cp-btn-sm"
-                    :data-testid="`release-lock-${item.id}`"
-                    :disabled="disabled"
-                    :aria-describedby="describedBy"
-                    :title="title"
-                    @click="releaseLock(item)"
+    <template v-else>
+      <div class="cp-table-card">
+        <div class="cp-table-wrap">
+          <table class="cp-table" data-testid="locks-table">
+            <thead>
+              <tr>
+                <th>锁 ID / 实例</th>
+                <th>锁类型</th>
+                <th>阻断动作</th>
+                <th>原因与解除权限</th>
+                <th>失效时间（UTC）</th>
+                <th>状态与创建时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in filteredLocks" :key="item.id" :data-testid="`lock-row-${item.id}`">
+                <td>
+                  <div><strong>{{ formatInstance(item.instance_id) }}</strong></div>
+                  <div class="cp-field-help"><code class="cp-mono">{{ item.id }}</code></div>
+                </td>
+                <td>
+                  <span
+                    class="cp-badge"
+                    :class="item.lock_type === 'maintenance' ? 'cp-badge-primary' : 'cp-badge-warning'"
+                    :data-testid="`lock-type-badge-${item.id}`"
                   >
-                    解除锁定
-                  </button>
-                </template>
-              </DisabledActionHint>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+                    <CpIcon :name="item.lock_type === 'maintenance' ? 'shield' : 'lock'" :size="13" />
+                    <span>{{ LOCK_TYPE_LABELS[item.lock_type] }}</span>
+                  </span>
+                </td>
+                <td>
+                  <div class="cp-chip-list">
+                    <span v-for="act in blockedActionsForLock(item.lock_type)" :key="act" class="cp-badge">
+                      {{ act }}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <div>{{ item.reason }}</div>
+                  <div v-if="item.created_by" class="cp-field-help">创建者：<code class="cp-mono">{{ item.created_by }}</code></div>
+                </td>
+                <td>
+                  <span v-if="item.expires_at" class="cp-num">{{ formatUtcDateTime(item.expires_at) }}</span>
+                  <span v-else class="cp-field-help">永不过期（需显式解除）</span>
+                </td>
+                <td>
+                  <span class="cp-badge" :class="item.active ? 'cp-badge-danger' : 'cp-badge-success'">
+                    <span class="cp-status-dot" :class="item.active ? 'cp-status-dot--danger' : 'cp-status-dot--success'" aria-hidden="true" />
+                    {{ item.active ? '生效中' : '已解除' }}
+                  </span>
+                  <div class="cp-field-help cp-num">{{ formatUtcDateTime(item.created_at) }}</div>
+                </td>
+                <td>
+                  <DisabledActionHint
+                    :id="`release-lock-${item.id}`"
+                    :disabled="!canReleaseLock(item)"
+                    :reason-code="!canWrite ? 'READONLY_OR_INSUFFICIENT_SCOPE' : undefined"
+                    :reason="releaseGuardReason(item)"
+                  >
+                    <template #default="{ describedBy, title, disabled }">
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm"
+                        :data-testid="`release-lock-${item.id}`"
+                        :disabled="disabled"
+                        :aria-describedby="describedBy"
+                        :title="title"
+                        @click="releaseLock(item)"
+                      >
+                        解除锁定
+                      </button>
+                    </template>
+                  </DisabledActionHint>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="cp-mobile-cards" data-testid="locks-mobile-cards">
+        <article v-for="item in filteredLocks" :key="item.id" class="cp-mobile-card">
+          <div class="cp-mobile-card-row">
+            <strong>{{ formatInstance(item.instance_id) }}</strong>
+            <span class="cp-badge" :class="item.active ? 'cp-badge-danger' : 'cp-badge-success'">
+              {{ item.active ? '生效中' : '已解除' }}
+            </span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span class="cp-text-muted">锁类型</span>
+            <span class="cp-badge" :class="item.lock_type === 'maintenance' ? 'cp-badge-primary' : 'cp-badge-warning'">
+              {{ LOCK_TYPE_LABELS[item.lock_type] }}
+            </span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span class="cp-text-muted">阻断动作</span>
+            <span>{{ blockedActionsForLock(item.lock_type).join('、') }}</span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span class="cp-text-muted">原因</span>
+            <span>{{ item.reason }}</span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span class="cp-text-muted">失效时间</span>
+            <span class="cp-num">{{ item.expires_at ? formatUtcDateTime(item.expires_at) : '永不过期' }}</span>
+          </div>
+          <div class="cp-row-actions">
+            <button
+              type="button"
+              class="cp-btn cp-btn-sm"
+              :disabled="!canReleaseLock(item)"
+              :title="releaseGuardReason(item)"
+              @click="releaseLock(item)"
+            >
+              解除锁定
+            </button>
+          </div>
+        </article>
+      </div>
+    </template>
 
     <AutomationModal :open="formOpen" title="施加人工停机锁或维护锁" @close="formOpen = false">
       <form class="cp-form-stack" @submit.prevent="submitLock">

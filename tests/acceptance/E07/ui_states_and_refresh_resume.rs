@@ -31,13 +31,21 @@ async fn ui_states_and_refresh_resume() -> anyhow::Result<()> {
         .login(&env.base_url, "e07_state_a", "UserAPass!2026#E07", None)
         .await?;
 
-    // 1. Empty state on /instances before any instance exists + DataFreshnessBadge
+    // 1. Empty state on /instances before any instance exists + DataFreshnessBadge (inside PageHeader status popover)
     browser
         .navigate(&format!("{}/instances", env.base_url))
         .await?;
     browser
         .wait_for_selector("[data-testid=\"instances-empty\"]")
         .await?;
+    let has_status_popover_trigger = browser
+        .eval("Boolean(document.querySelector('[data-testid=\"sse-status-badge\"][aria-haspopup=\"dialog\"]'))")
+        .await?
+        .as_bool()
+        .unwrap_or(false);
+    if has_status_popover_trigger {
+        browser.click("[data-testid=\"sse-status-badge\"]").await?;
+    }
     browser
         .wait_for_selector("[data-testid=\"data-freshness-badge\"]")
         .await?;
@@ -48,6 +56,9 @@ async fn ui_states_and_refresh_resume() -> anyhow::Result<()> {
         fresh_txt.as_str().unwrap_or("").contains("数据更新"),
         "expected freshness timestamp badge, got {fresh_txt}"
     );
+    if has_status_popover_trigger {
+        browser.click("[data-testid=\"sse-status-badge\"]").await?;
+    }
 
     // 1b. Loading / aria-busy state via brief CDP Fetch hold on /api/v1/overview -> release
     browser
@@ -129,7 +140,9 @@ async fn ui_states_and_refresh_resume() -> anyhow::Result<()> {
         .click("[data-testid=\"instances-view\"] [data-testid=\"error-retry-btn\"]")
         .await?;
     browser
-        .wait_for_selector(&format!("[data-testid=\"instance-row-{inst1_id}\"]"))
+        .wait_for_selector(&format!(
+            "[data-testid=\"instance-card\"][data-instance-id=\"{inst1_id}\"], [data-testid=\"instance-row-{inst1_id}\"]"
+        ))
         .await?;
     let _ = browser.assert_clean_diagnostics(true).await;
 
@@ -357,7 +370,7 @@ async fn ui_states_and_refresh_resume() -> anyhow::Result<()> {
         .await?;
     browser
         .wait_for(
-            "document.body.innerText.includes('实时连接：正常')",
+            "(document.querySelector('[data-testid=\"sse-status-badge\"]')?.innerText || '').includes('实时更新')",
             10000,
             "SSE reconnected after F5",
         )

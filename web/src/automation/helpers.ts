@@ -1,4 +1,5 @@
 import type { ApiSchemas } from '@/api/client'
+import type { CpIconName } from '@/components/CpIcon.vue'
 
 export type JobStatus = ApiSchemas['JobStatus']
 export type ScheduleKind = ApiSchemas['ScheduleKind']
@@ -27,54 +28,178 @@ export const ALL_JOB_STATUSES: readonly JobStatus[] = [
   'unknown_outcome',
 ]
 
+export const PRIMARY_JOB_STATUSES: readonly JobStatus[] = [
+  'running',
+  'waiting_cloud',
+  'waiting_verification',
+  'failed',
+]
+
+export const SECONDARY_JOB_STATUSES: readonly JobStatus[] = [
+  'queued',
+  'retrying',
+  'succeeded',
+  'cancelled',
+  'unknown_outcome',
+]
+
+export const TERMINAL_JOB_STATUSES: ReadonlySet<JobStatus> = new Set([
+  'succeeded',
+  'failed',
+  'cancelled',
+])
+
+export const UNKNOWN_OUTCOME_NOTICE = '云端结果尚未确认，请先核验'
+
 export const JOB_STATUS_META: Record<
   JobStatus,
-  { label: string; icon: string; badgeClass: string; terminal: boolean }
+  {
+    label: string
+    icon: string
+    cpIcon: CpIconName
+    badgeClass: string
+    dotClass: string
+    terminal: boolean
+  }
 > = {
-  queued: { label: '排队中', icon: '⏳', badgeClass: 'cp-badge', terminal: false },
-  running: { label: '执行中', icon: '▶', badgeClass: 'cp-badge cp-badge-primary', terminal: false },
+  queued: {
+    label: '排队中',
+    icon: '⏳',
+    cpIcon: 'clock',
+    badgeClass: 'cp-badge',
+    dotClass: 'cp-status-dot--neutral',
+    terminal: false,
+  },
+  running: {
+    label: '执行中',
+    icon: '▶',
+    cpIcon: 'play',
+    badgeClass: 'cp-badge cp-badge-primary',
+    dotClass: 'cp-status-dot--success',
+    terminal: false,
+  },
   waiting_cloud: {
     label: '等待云端',
     icon: '☁',
+    cpIcon: 'accounts',
     badgeClass: 'cp-badge cp-badge-primary',
+    dotClass: 'cp-status-dot--success',
     terminal: false,
   },
   waiting_verification: {
-    label: '待复核',
+    label: '等待复核',
     icon: '⚑',
+    cpIcon: 'eye',
     badgeClass: 'cp-badge cp-badge-warning',
+    dotClass: 'cp-status-dot--warning',
     terminal: false,
   },
   retrying: {
-    label: '退避重试中',
+    label: '退避重试',
     icon: '↻',
+    cpIcon: 'refresh',
     badgeClass: 'cp-badge cp-badge-warning',
+    dotClass: 'cp-status-dot--warning',
     terminal: false,
   },
   succeeded: {
     label: '已成功',
     icon: '✓',
+    cpIcon: 'check',
     badgeClass: 'cp-badge cp-badge-success',
+    dotClass: 'cp-status-dot--success',
     terminal: true,
   },
   failed: {
     label: '已失败',
     icon: '✕',
+    cpIcon: 'warning',
     badgeClass: 'cp-badge cp-badge-danger',
+    dotClass: 'cp-status-dot--danger',
     terminal: true,
   },
   cancelled: {
     label: '已取消',
-    icon: '⊘',
+    icon: '—',
+    cpIcon: 'close',
     badgeClass: 'cp-badge',
+    dotClass: 'cp-status-dot--neutral',
     terminal: true,
   },
   unknown_outcome: {
-    label: '结果未知（需核验）',
+    label: '结果未知',
     icon: '?',
+    cpIcon: 'info',
     badgeClass: 'cp-badge cp-badge-danger',
+    dotClass: 'cp-status-dot--danger',
     terminal: false,
   },
+}
+
+export function isTerminalJobStatus(status: JobStatus | undefined | null): boolean {
+  return Boolean(status && TERMINAL_JOB_STATUSES.has(status))
+}
+
+/**
+ * Prevents late or duplicate SSE events from regressing a terminal job status
+ * back to a non-terminal status or a different terminal state, and ignores
+ * stale updates older than the currently known updatedAt timestamp.
+ */
+export function shouldAcceptJobStatusUpdate(opts: {
+  currentStatus?: JobStatus | null
+  incomingStatus?: JobStatus | null
+  currentUpdatedAt?: string | null
+  incomingUpdatedAt?: string | null
+}): boolean {
+  const { currentStatus, incomingStatus, currentUpdatedAt, incomingUpdatedAt } = opts
+  if (!incomingStatus) return false
+  if (currentStatus && isTerminalJobStatus(currentStatus)) {
+    // Once terminal (succeeded/failed/cancelled), never regress to non-terminal or mutate terminal state
+    return false
+  }
+  if (currentUpdatedAt && incomingUpdatedAt) {
+    const curMs = Date.parse(currentUpdatedAt)
+    const incMs = Date.parse(incomingUpdatedAt)
+    if (Number.isFinite(curMs) && Number.isFinite(incMs) && incMs < curMs) {
+      return false
+    }
+  }
+  return true
+}
+
+export function mergeJobSseUpdate<T extends { status: JobStatus; updated_at: string; finished_at?: string | null }>(
+  current: T,
+  incoming: {
+    status?: JobStatus
+    updated_at?: string
+    finished_at?: string | null
+    error_code?: string | null
+    error_message?: string | null
+  },
+): T {
+  if (
+    !shouldAcceptJobStatusUpdate({
+      currentStatus: current.status,
+      incomingStatus: incoming.status,
+      currentUpdatedAt: current.updated_at,
+      incomingUpdatedAt: incoming.updated_at,
+    })
+  ) {
+    return current
+  }
+  const nextStatus = incoming.status ?? current.status
+  return {
+    ...current,
+    status: nextStatus,
+    updated_at: incoming.updated_at ?? current.updated_at,
+    finished_at: incoming.finished_at !== undefined ? incoming.finished_at : current.finished_at,
+    ...('error_code' in current && incoming.error_code !== undefined
+      ? { error_code: incoming.error_code }
+      : {}),
+    ...('error_message' in current && incoming.error_message !== undefined
+      ? { error_message: incoming.error_message }
+      : {}),
+  }
 }
 
 export const PRIORITY_LANE_OPTIONS: readonly { value: string; label: string }[] = [

@@ -1,17 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { setAuthenticatedUser, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal, { type DangerModalMode } from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import { accessApi } from '../api'
 import '../access.css'
 import {
   copyToClipboard,
   formatUtcDateTime,
   isWebAuthnSupported,
+  normalizeTotpInput,
   runPasskeyRegistration,
 } from '../helpers'
 import { buildQrSvg } from '../qr'
@@ -19,7 +21,6 @@ import { buildQrSvg } from '../qr'
 const auth = useAuthStore()
 
 const loading = ref(true)
-const updatedAt = ref<string | null>(null)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
 
@@ -67,6 +68,40 @@ const totpQrSvg = computed(() =>
   totpSetup.value?.otpauth_uri ? buildQrSvg(totpSetup.value.otpauth_uri, 172) : null,
 )
 
+function clearTotpSecrets() {
+  totpSetup.value = null
+  totpCode.value = ''
+}
+
+function clearRecoverySecrets() {
+  recoveryCodes.value = []
+  recoveryGeneratedAt.value = null
+}
+
+function clearAllSecrets() {
+  clearTotpSecrets()
+  clearRecoverySecrets()
+  pendingDangerAction.value = null
+}
+
+function handleTotpInput(event: Event) {
+  const target = event.target as HTMLInputElement
+  const normalized = normalizeTotpInput(target.value)
+  totpCode.value = normalized
+  target.value = normalized
+}
+
+function handleTotpPaste(event: ClipboardEvent) {
+  const pasted = event.clipboardData?.getData('text')
+  if (pasted) {
+    event.preventDefault()
+    const normalized = normalizeTotpInput(pasted)
+    totpCode.value = normalized
+    const target = event.target as HTMLInputElement | null
+    if (target) target.value = normalized
+  }
+}
+
 async function loadSecurityData() {
   loading.value = true
   localError.value = null
@@ -77,7 +112,7 @@ async function loadSecurityData() {
     ])
     passkeys.value = pkList
     sessions.value = sessList
-    updatedAt.value = new Date().toISOString()
+    auth.markDataFresh()
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
@@ -104,13 +139,12 @@ async function confirmTotpSetup() {
   try {
     await accessApi.confirmTotp({
       setup_token: totpSetup.value.setup_token,
-      code: totpCode.value.trim(),
+      code: normalizeTotpInput(totpCode.value),
     })
     if (auth.state.user) {
       setAuthenticatedUser({ ...auth.state.user, totp_enabled: true })
     }
-    totpSetup.value = null
-    totpCode.value = ''
+    clearTotpSecrets()
     notice.value = 'TOTP 动态验证码已成功启用。'
     auth.announceStatus(notice.value, 'polite')
   } catch (err) {
@@ -140,6 +174,7 @@ function requestDisableTotp() {
 async function handleRegisterPasskey() {
   passkeyBusy.value = true
   localError.value = null
+  notice.value = ''
   try {
     const opts = await accessApi.passkeyRegisterOptions()
     const credential = await runPasskeyRegistration(opts.public_key_options)
@@ -155,8 +190,17 @@ async function handleRegisterPasskey() {
     newPasskeyLabel.value = ''
     notice.value = `已成功注册 Passkey「${created.label}」。`
   } catch (err) {
-    if (err instanceof ApiError) localError.value = err
-    else if (err instanceof Error) notice.value = err.message
+    if (err instanceof ApiError) {
+      localError.value = err
+    } else {
+      localError.value = new ApiError({
+        status: 0,
+        code: 'WEBAUTHN_ERROR',
+        message: err instanceof Error && err.message ? err.message : 'Passkey 注册失败或已被取消',
+        requestId: '',
+        retryable: true,
+      })
+    }
   } finally {
     passkeyBusy.value = false
   }
@@ -234,6 +278,7 @@ async function executeDangerConfirm() {
   try {
     await pendingDangerAction.value()
     dangerOpen.value = false
+    pendingDangerAction.value = null
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
@@ -247,7 +292,7 @@ async function handleCopySecret() {
   copiedSecret.value = true
   setTimeout(() => {
     copiedSecret.value = false
-  }, 2000)
+  }, 1500)
 }
 
 async function handleCopyRecoveryCodes() {
@@ -256,29 +301,33 @@ async function handleCopyRecoveryCodes() {
   copiedCodes.value = true
   setTimeout(() => {
     copiedCodes.value = false
-  }, 2000)
+  }, 1500)
 }
 
 onMounted(() => {
   void loadSecurityData()
 })
+
+onBeforeUnmount(() => {
+  clearAllSecrets()
+})
 </script>
 
 <template>
-  <section class="cp-access-page" aria-label="多因素认证与登录设备">
-    <header class="cp-access-header">
-      <div class="cp-access-title-group">
-        <span class="cp-badge cp-badge-primary">个人安全设置 · ID-01</span>
-        <h1>多因素认证与登录设备</h1>
-        <p class="cp-access-subtitle">
-          管理 TOTP 动态认证器、Passkey 安全密钥、单次有效恢复码以及当前活跃会话强制下线。
-        </p>
-      </div>
-      <div class="cp-access-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="安全状态" />
-        <button type="button" class="cp-btn cp-btn-sm" @click="loadSecurityData">刷新</button>
-      </div>
-    </header>
+  <section class="cp-page" aria-label="多因素认证与登录设备">
+    <PageHeader
+      title="多因素认证与登录设备"
+      subtitle="管理 TOTP 动态认证器、Passkey 安全密钥、单次有效恢复码与活跃会话。"
+      :show-search-link="true"
+      :show-bell-link="true"
+    >
+      <template #actions>
+        <button type="button" class="cp-btn cp-btn-sm" @click="loadSecurityData">
+          <CpIcon name="refresh" :size="16" />
+          <span>刷新</span>
+        </button>
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" @dismiss="localError = null" />
 
@@ -286,24 +335,30 @@ onMounted(() => {
       {{ notice }}
     </div>
 
-    <div v-if="loading" class="cp-card cp-form-stack" role="status" aria-label="正在加载安全设置">
-      <div class="cp-skeleton-line" style="width: 50%" />
-      <div class="cp-skeleton-line" style="width: 85%" />
-      <div class="cp-skeleton-line" style="width: 70%" />
+    <div v-if="loading" class="cp-skeleton-grid" role="status" aria-label="正在加载安全设置">
+      <div v-for="i in 3" :key="i" class="cp-skeleton-card">
+        <div class="cp-skeleton-line" style="width: 50%" />
+        <div class="cp-skeleton-line" style="width: 85%" />
+      </div>
     </div>
 
-    <div class="cp-form-stack" v-else>
+    <div v-else class="cp-form-stack">
       <div class="cp-grid-2">
-        <!-- TOTP Card -->
+        <!-- Card 1: TOTP -->
         <article class="cp-card cp-form-stack" data-testid="totp-card">
           <div class="cp-access-header" style="align-items: center;">
-            <h2 style="margin: 0; font-size: 16px;">TOTP 动态验证码</h2>
+            <div class="cp-sec-card-title">
+              <span class="cp-sec-icon-box" aria-hidden="true">
+                <CpIcon name="shield" :size="18" />
+              </span>
+              <h2 style="margin: 0; font-size: 18px;">TOTP 动态验证码</h2>
+            </div>
             <span class="cp-badge" :class="totpEnabled ? 'cp-badge-success' : 'cp-badge-warning'">
               {{ totpEnabled ? '✓ 已启用' : '未启用' }}
             </span>
           </div>
 
-          <div class="cp-form-stack" v-if="totpEnabled">
+          <div v-if="totpEnabled" class="cp-form-stack">
             <p class="cp-field-help">登录与 5 分钟高危重认证时可使用 TOTP 6 位动态码。</p>
             <DisabledActionHint
               id="disable-totp-hint"
@@ -325,15 +380,18 @@ onMounted(() => {
             </DisabledActionHint>
           </div>
 
-          <div class="cp-form-stack" v-else>
+          <div v-else class="cp-form-stack">
             <div v-if="totpSetup" class="cp-form-stack" data-testid="totp-setup-panel">
-              <div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center;">
+              <div class="cp-sec-qr-row">
                 <div v-if="totpQrSvg" class="cp-qr-wrap" v-html="totpQrSvg" />
                 <div class="cp-form-stack" style="flex: 1; min-width: 180px;">
-                  <span class="cp-field-help">Base32 密钥：</span>
-                  <code data-testid="security-totp-secret">{{ totpSetup.secret }}</code>
+                  <span class="cp-field-help">Base32 手动密钥（离开即清除）：</span>
+                  <code class="cp-mono" style="word-break: break-all;" data-testid="security-totp-secret">
+                    {{ totpSetup.secret }}
+                  </code>
                   <button type="button" class="cp-btn cp-btn-sm" @click="handleCopySecret">
-                    {{ copiedSecret ? '已复制 ✓' : '复制密钥' }}
+                    <CpIcon :name="copiedSecret ? 'check' : 'copy'" :size="14" />
+                    <span>{{ copiedSecret ? '已复制' : '复制密钥' }}</span>
                   </button>
                 </div>
               </div>
@@ -342,13 +400,15 @@ onMounted(() => {
                   <label for="sec-totp-code">输入认证器显示的 6 位验证码</label>
                   <input
                     id="sec-totp-code"
-                    v-model="totpCode"
+                    :value="totpCode"
                     type="text"
-                    maxlength="6"
                     inputmode="numeric"
-                    class="cp-input"
+                    autocomplete="one-time-code"
+                    class="cp-input cp-mono"
                     placeholder="123456"
                     required
+                    @input="handleTotpInput"
+                    @paste="handleTotpPaste"
                   />
                 </div>
                 <div class="cp-access-actions">
@@ -360,8 +420,8 @@ onMounted(() => {
                   >
                     确认启用 TOTP
                   </button>
-                  <button type="button" class="cp-btn" @click="totpSetup = null; totpCode = ''">
-                    取消
+                  <button type="button" class="cp-btn" data-testid="cancel-totp-btn" @click="clearTotpSecrets">
+                    取消并清除密钥
                   </button>
                 </div>
               </form>
@@ -379,27 +439,38 @@ onMounted(() => {
           </div>
         </article>
 
-        <!-- Recovery Codes Card -->
+        <!-- Card 2: Recovery Codes -->
         <article class="cp-card cp-form-stack" data-testid="recovery-codes-card">
           <div class="cp-access-header" style="align-items: center;">
-            <h2 style="margin: 0; font-size: 16px;">一次性应急恢复码</h2>
+            <div class="cp-sec-card-title">
+              <span class="cp-sec-icon-box" aria-hidden="true">
+                <CpIcon name="lock" :size="18" />
+              </span>
+              <h2 style="margin: 0; font-size: 18px;">一次性应急恢复码</h2>
+            </div>
             <span class="cp-badge">单次消费 · 仅存摘要</span>
           </div>
           <p class="cp-field-help">
-            恢复码在生成时仅明文展示一次，服务端仅保存安全哈希摘要。每次使用后立即失效。
+            恢复码仅在生成时明文展示一次，离开或关闭后自动从页面内存清除。每次使用后立即失效。
           </p>
 
           <div v-if="recoveryCodes.length > 0" class="cp-notice-box cp-notice-warning" data-testid="recovery-codes-display">
             <div class="cp-access-header" style="align-items: center; margin-bottom: 8px;">
-              <strong>请立即复制妥善保存（刷新后不再显示）：</strong>
-              <button type="button" class="cp-btn cp-btn-sm" @click="handleCopyRecoveryCodes">
-                {{ copiedCodes ? '已复制 ✓' : '复制全部' }}
-              </button>
+              <strong>请立即复制保存（离开后不再显示）：</strong>
+              <div class="cp-row-actions">
+                <button type="button" class="cp-btn cp-btn-sm" @click="handleCopyRecoveryCodes">
+                  <CpIcon :name="copiedCodes ? 'check' : 'copy'" :size="14" />
+                  <span>{{ copiedCodes ? '已复制' : '复制全部' }}</span>
+                </button>
+                <button type="button" class="cp-btn cp-btn-sm" data-testid="clear-recovery-codes-btn" @click="clearRecoverySecrets">
+                  隐藏并清除
+                </button>
+              </div>
             </div>
             <div class="cp-grid-2">
-              <code v-for="c in recoveryCodes" :key="c">{{ c }}</code>
+              <code v-for="c in recoveryCodes" :key="c" class="cp-mono">{{ c }}</code>
             </div>
-            <p v-if="recoveryGeneratedAt" class="cp-field-help" style="margin-top: 8px;">
+            <p v-if="recoveryGeneratedAt" class="cp-field-help cp-num" style="margin-top: 8px;">
               生成时间：{{ formatUtcDateTime(recoveryGeneratedAt) }}
             </p>
           </div>
@@ -416,14 +487,19 @@ onMounted(() => {
         </article>
       </div>
 
-      <!-- Passkeys Card -->
+      <!-- Card 3: Passkeys -->
       <article class="cp-card cp-form-stack" data-testid="passkeys-card">
         <div class="cp-access-header" style="align-items: center;">
-          <div>
-            <h2 style="margin: 0; font-size: 16px;">Passkey 安全密钥（WebAuthn）</h2>
-            <p class="cp-field-help">支持用于无密码登录与 5 分钟高危重认证。</p>
+          <div class="cp-sec-card-title">
+            <span class="cp-sec-icon-box" aria-hidden="true">
+              <CpIcon name="key" :size="18" />
+            </span>
+            <div>
+              <h2 style="margin: 0; font-size: 18px;">Passkey 安全密钥（WebAuthn）</h2>
+              <p class="cp-field-help">支持无密码登录与 5 分钟高危重认证。</p>
+            </div>
           </div>
-          <span class="cp-badge cp-badge-primary">已注册：{{ passkeys.length }}</span>
+          <span class="cp-badge cp-badge-primary cp-num">已注册：{{ passkeys.length }}</span>
         </div>
 
         <form class="cp-access-actions" @submit.prevent="handleRegisterPasskey">
@@ -455,44 +531,46 @@ onMounted(() => {
         </form>
 
         <div v-if="passkeys.length === 0" class="cp-notice-box">尚未注册 Passkey。</div>
-        <div v-else class="cp-table-wrap">
-          <table class="cp-table">
-            <thead>
-              <tr>
-                <th>密钥名称</th>
-                <th>注册时间</th>
-                <th>最近使用</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="pk in passkeys" :key="pk.id" :data-testid="`passkey-row-${pk.id}`">
-                <td><strong>{{ pk.label }}</strong></td>
-                <td>{{ formatUtcDateTime(pk.created_at) }}</td>
-                <td>{{ formatUtcDateTime(pk.last_used_at) }}</td>
-                <td>
-                  <DisabledActionHint
-                    :id="`del-pk-${pk.id}`"
-                    :disabled="cannotRemoveLastPasskey"
-                    reason="超级管理员至少需保留一种 MFA（TOTP 或 Passkey）"
-                  >
-                    <template #default="{ describedBy }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-danger"
-                        :disabled="cannotRemoveLastPasskey"
-                        :aria-describedby="describedBy"
-                        :data-testid="`delete-passkey-${pk.id}`"
-                        @click="requestDeletePasskey(pk)"
-                      >
-                        移除
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <div v-else class="cp-table-card">
+          <div class="cp-table-wrap">
+            <table class="cp-table">
+              <thead>
+                <tr>
+                  <th>密钥名称</th>
+                  <th>注册时间</th>
+                  <th>最近使用</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="pk in passkeys" :key="pk.id" :data-testid="`passkey-row-${pk.id}`">
+                  <td><strong>{{ pk.label }}</strong></td>
+                  <td class="cp-num">{{ formatUtcDateTime(pk.created_at) }}</td>
+                  <td class="cp-num">{{ formatUtcDateTime(pk.last_used_at) }}</td>
+                  <td>
+                    <DisabledActionHint
+                      :id="`del-pk-${pk.id}`"
+                      :disabled="cannotRemoveLastPasskey"
+                      reason="超级管理员至少需保留一种 MFA（TOTP 或 Passkey）"
+                    >
+                      <template #default="{ describedBy }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-danger"
+                          :disabled="cannotRemoveLastPasskey"
+                          :aria-describedby="describedBy"
+                          :data-testid="`delete-passkey-${pk.id}`"
+                          @click="requestDeletePasskey(pk)"
+                        >
+                          移除
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div class="cp-mobile-cards">
@@ -508,17 +586,22 @@ onMounted(() => {
                 移除
               </button>
             </div>
-            <div class="cp-field-help">注册：{{ formatUtcDateTime(pk.created_at) }}</div>
+            <div class="cp-field-help cp-num">注册：{{ formatUtcDateTime(pk.created_at) }}</div>
           </div>
         </div>
       </article>
 
-      <!-- Active Devices / Sessions Card -->
+      <!-- Card 4: Active Devices / Sessions -->
       <article class="cp-card cp-form-stack" data-testid="sessions-card">
         <div class="cp-access-header" style="align-items: center;">
-          <div>
-            <h2 style="margin: 0; font-size: 16px;">活跃登录设备与会话</h2>
-            <p class="cp-field-help">强制下线会立即撤销对应 HttpOnly 会话并断开其实时事件订阅。</p>
+          <div class="cp-sec-card-title">
+            <span class="cp-sec-icon-box" aria-hidden="true">
+              <CpIcon name="desktop" :size="18" />
+            </span>
+            <div>
+              <h2 style="margin: 0; font-size: 18px;">活跃登录设备与会话</h2>
+              <p class="cp-field-help">强制下线会立即撤销对应 HttpOnly 会话并断开其实时事件订阅。</p>
+            </div>
           </div>
           <button
             type="button"
@@ -531,59 +614,78 @@ onMounted(() => {
           </button>
         </div>
 
-        <div class="cp-table-wrap">
-          <table class="cp-table">
-            <thead>
-              <tr>
-                <th>来源 IP</th>
-                <th>设备 / User-Agent</th>
-                <th>最近活跃</th>
-                <th>过期时间</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="sess in sessions" :key="sess.id" :data-testid="`session-row-${sess.id}`">
-                <td>
-                  <strong>{{ sess.ip_address }}</strong>
-                  <span v-if="sess.current" class="cp-badge cp-badge-success" style="margin-left: 6px;">当前设备</span>
-                </td>
-                <td>{{ sess.user_agent || '未知客户端' }}</td>
-                <td>{{ formatUtcDateTime(sess.last_seen_at || sess.created_at) }}</td>
-                <td>{{ formatUtcDateTime(sess.expires_at) }}</td>
-                <td>
-                  <DisabledActionHint
-                    :id="`revoke-sess-${sess.id}`"
-                    :disabled="sess.current"
-                    reason="当前会话请通过顶部栏「退出登录」注销"
-                  >
-                    <template #default="{ describedBy }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-danger"
-                        :disabled="sess.current"
-                        :aria-describedby="describedBy"
-                        :data-testid="`force-logout-session-${sess.id}`"
-                        @click="handleRevokeSession(sess)"
-                      >
-                        强制下线
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="cp-table-card">
+          <div class="cp-table-wrap">
+            <table class="cp-table">
+              <thead>
+                <tr>
+                  <th>来源 IP</th>
+                  <th>设备 / User-Agent</th>
+                  <th>最近活跃</th>
+                  <th>过期时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="sess in sessions"
+                  :key="sess.id"
+                  :class="{ 'is-selected': sess.current, 'cp-session-current': sess.current }"
+                  :data-testid="`session-row-${sess.id}`"
+                >
+                  <td>
+                    <strong class="cp-num">{{ sess.ip_address }}</strong>
+                    <span
+                      v-if="sess.current"
+                      class="cp-badge cp-badge-success"
+                      style="margin-left: 6px;"
+                      data-testid="current-session-badge"
+                    >
+                      当前设备
+                    </span>
+                  </td>
+                  <td>{{ sess.user_agent || '未知客户端' }}</td>
+                  <td class="cp-num">{{ formatUtcDateTime(sess.last_seen_at || sess.created_at) }}</td>
+                  <td class="cp-num">{{ formatUtcDateTime(sess.expires_at) }}</td>
+                  <td>
+                    <DisabledActionHint
+                      :id="`revoke-sess-${sess.id}`"
+                      :disabled="sess.current"
+                      reason="当前会话请通过个人菜单「退出登录」注销"
+                    >
+                      <template #default="{ describedBy }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-danger"
+                          :disabled="sess.current"
+                          :aria-describedby="describedBy"
+                          :data-testid="`force-logout-session-${sess.id}`"
+                          @click="handleRevokeSession(sess)"
+                        >
+                          强制下线
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
         <div class="cp-mobile-cards">
-          <div v-for="sess in sessions" :key="`m:${sess.id}`" class="cp-mobile-card">
+          <div
+            v-for="sess in sessions"
+            :key="`m:${sess.id}`"
+            class="cp-mobile-card"
+            :class="{ 'cp-session-current-card': sess.current }"
+          >
             <div class="cp-mobile-card-row">
-              <strong>{{ sess.ip_address }}</strong>
+              <strong class="cp-num">{{ sess.ip_address }}</strong>
               <span v-if="sess.current" class="cp-badge cp-badge-success">当前设备</span>
             </div>
             <div class="cp-field-help">{{ sess.user_agent || '未知客户端' }}</div>
-            <div class="cp-field-help">最近活跃：{{ formatUtcDateTime(sess.last_seen_at || sess.created_at) }}</div>
+            <div class="cp-field-help cp-num">最近活跃：{{ formatUtcDateTime(sess.last_seen_at || sess.created_at) }}</div>
             <button
               type="button"
               class="cp-btn cp-btn-sm cp-btn-danger"
@@ -606,9 +708,45 @@ onMounted(() => {
       :require-confirm-text="dangerRequireText"
       :requires-reauth="true"
       :loading="dangerLoading"
-      @close="dangerOpen = false"
+      @close="dangerOpen = false; pendingDangerAction = null"
       @request-reauth="auth.openReauthModal(dangerTitle)"
       @confirm="executeDangerConfirm"
     />
   </section>
 </template>
+
+<style scoped>
+.cp-sec-card-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cp-sec-icon-box {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--cp-primary-bg);
+  color: var(--cp-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cp-sec-qr-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  align-items: center;
+  padding: 12px;
+  border-radius: var(--cp-radius-sm);
+  background: var(--cp-surface-muted);
+  border: 1px solid var(--cp-border);
+}
+
+.cp-session-current-card {
+  border-color: var(--cp-primary-border);
+  background: rgba(213, 251, 239, 0.35);
+}
+</style>

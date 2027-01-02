@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import CpIcon from '@/components/CpIcon.vue'
 import { isReauthenticated } from './authStore'
 
 export type DangerModalMode = 'remove_monitoring' | 'destroy' | 'high_risk'
@@ -53,7 +54,9 @@ const emit = defineEmits<{
   'request-reauth': []
 }>()
 
+const backdropRef = ref<HTMLElement | null>(null)
 const dialogRef = ref<HTMLElement | null>(null)
+const cancelBtnRef = ref<HTMLButtonElement | null>(null)
 const previousFocus = ref<HTMLElement | null>(null)
 const confirmInput = ref('')
 const dnsPolicy = ref<'keep' | 'cleanup'>('keep')
@@ -136,8 +139,25 @@ function getFocusableElements(): HTMLElement[] {
   return Array.from(dialogRef.value.querySelectorAll<HTMLElement>(selector))
 }
 
+function isTopmostModal(): boolean {
+  if (typeof document === 'undefined' || !backdropRef.value) return true
+  const backdrops = Array.from(document.querySelectorAll<HTMLElement>('.cp-modal-backdrop'))
+  if (backdrops.length <= 1) return true
+  let topEl: HTMLElement | null = null
+  let topZ = -Infinity
+  for (const el of backdrops) {
+    const rawZ = typeof window !== 'undefined' ? Number.parseInt(window.getComputedStyle(el).zIndex || '0', 10) : 0
+    const z = Number.isFinite(rawZ) ? rawZ : 0
+    if (z >= topZ) {
+      topZ = z
+      topEl = el
+    }
+  }
+  return topEl === backdropRef.value
+}
+
 function handleKeydown(event: KeyboardEvent) {
-  if (!props.open) return
+  if (!props.open || !isTopmostModal()) return
   if (event.key === 'Escape') {
     event.preventDefault()
     emit('close')
@@ -164,24 +184,37 @@ function handleKeydown(event: KeyboardEvent) {
 
 watch(
   () => props.open,
-  async (isOpen) => {
+  async (isOpen, wasOpen) => {
     if (isOpen) {
-      previousFocus.value = document.activeElement as HTMLElement | null
+      previousFocus.value =
+        typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
       resetState()
-      window.addEventListener('keydown', handleKeydown)
+      if (typeof window !== 'undefined') {
+        window.addEventListener('keydown', handleKeydown)
+      }
       await nextTick()
-      const focusables = getFocusableElements()
-      focusables[0]?.focus()
+      if (cancelBtnRef.value) {
+        cancelBtnRef.value.focus()
+      } else {
+        getFocusableElements()[0]?.focus()
+      }
     } else {
-      window.removeEventListener('keydown', handleKeydown)
-      previousFocus.value?.focus?.()
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('keydown', handleKeydown)
+      }
+      if (wasOpen) {
+        previousFocus.value?.focus?.()
+        previousFocus.value = null
+      }
     }
   },
   { immediate: true },
 )
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', handleKeydown)
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleKeydown)
+  }
 })
 
 function handleConfirm() {
@@ -200,14 +233,18 @@ function handleConfirm() {
 <template>
   <div
     v-if="open"
-    class="cp-modal-backdrop"
+    ref="backdropRef"
+    class="cp-modal-backdrop cp-confirm-backdrop"
     data-testid="confirm-modal-backdrop"
     @click.self="emit('close')"
   >
     <div
       ref="dialogRef"
-      class="cp-modal-dialog"
-      :class="isRemoveMonitoring ? 'cp-modal-caution' : 'cp-modal-danger'"
+      class="cp-modal-dialog cp-confirm-dialog"
+      :class="[
+        isRemoveMonitoring ? 'cp-modal-caution' : 'cp-modal-danger',
+        isDestroy ? 'cp-confirm-wide' : 'cp-confirm-compact',
+      ]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="cp-confirm-modal-title"
@@ -216,16 +253,26 @@ function handleConfirm() {
       data-testid="confirm-danger-modal"
     >
       <header class="cp-modal-header">
-        <span
-          class="cp-badge"
-          :class="isRemoveMonitoring ? 'cp-badge-warning' : 'cp-badge-danger'"
-          data-testid="confirm-mode-badge"
+        <div class="cp-modal-head-text">
+          <span
+            class="cp-badge"
+            :class="isRemoveMonitoring ? 'cp-badge-warning' : 'cp-badge-danger'"
+            data-testid="confirm-mode-badge"
+          >
+            {{ isRemoveMonitoring ? '仅移除纳管（非销毁）' : '高危不可逆操作' }}
+          </span>
+          <h2 id="cp-confirm-modal-title" class="cp-modal-title">
+            {{ resolvedTitle }}
+          </h2>
+        </div>
+        <button
+          type="button"
+          class="cp-modal-close-btn"
+          aria-label="关闭确认弹窗"
+          @click="emit('close')"
         >
-          {{ isRemoveMonitoring ? '仅移除纳管（非销毁）' : '高危不可逆操作' }}
-        </span>
-        <h2 id="cp-confirm-modal-title" class="cp-modal-title">
-          {{ resolvedTitle }}
-        </h2>
+          <CpIcon name="close" :size="18" />
+        </button>
       </header>
 
       <div id="cp-confirm-modal-desc" class="cp-modal-body">
@@ -343,6 +390,7 @@ function handleConfirm() {
 
       <footer class="cp-modal-footer">
         <button
+          ref="cancelBtnRef"
           type="button"
           class="cp-btn"
           data-testid="confirm-cancel-btn"
@@ -376,124 +424,250 @@ function handleConfirm() {
 </template>
 
 <style scoped>
+.cp-confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: var(--cp-backdrop, rgba(12, 31, 44, 0.36));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.cp-confirm-dialog {
+  width: 100%;
+  max-height: min(88dvh, calc(100dvh - 32px));
+  background: var(--cp-surface, #FFFFFF);
+  border: 1px solid var(--cp-border, #E3EAF0);
+  border-radius: var(--cp-radius-modal, 20px);
+  box-shadow: var(--cp-shadow-lg, 0 20px 56px rgba(15, 36, 56, 0.18));
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cp-confirm-compact {
+  max-width: 480px;
+}
+
+.cp-confirm-wide {
+  max-width: 560px;
+}
+
 .cp-modal-caution {
-  border-top: 4px solid var(--cp-warning-border);
+  border-top: 4px solid #FF9900;
 }
+
 .cp-modal-danger {
-  border-top: 4px solid var(--cp-danger-border);
+  border-top: 4px solid #B4232E;
 }
+
 .cp-modal-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 24px 16px;
+  border-bottom: 1px solid var(--cp-border, #E3EAF0);
+  flex-shrink: 0;
+}
+
+.cp-modal-head-text {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 8px;
-  margin-bottom: 12px;
 }
+
 .cp-modal-title {
   margin: 0;
   font-size: 18px;
+  line-height: 26px;
+  font-weight: 700;
+  color: var(--cp-text, #080B0D);
 }
+
+.cp-modal-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cp-text-muted, #526176);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cp-modal-close-btn:hover {
+  background: var(--cp-surface-muted, #F4F6F9);
+  color: var(--cp-text, #080B0D);
+}
+
 .cp-modal-body {
+  padding: 24px;
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
+
 .cp-resource-meta {
   margin: 0;
-  padding: 10px 12px;
-  background: var(--cp-surface-muted);
-  border-radius: var(--cp-radius-sm);
+  padding: 12px 14px;
+  background: var(--cp-surface-muted, #F4F6F9);
+  border-radius: 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
+
 .cp-meta-row {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
-}
-.cp-meta-row dt {
-  color: var(--cp-text-muted);
-  font-weight: 500;
-}
-.cp-meta-row dd {
-  margin: 0;
-  word-break: break-all;
-}
-.cp-notice {
-  padding: 10px 12px;
-  border-radius: var(--cp-radius-sm);
   font-size: 13px;
 }
+
+.cp-meta-row dt {
+  color: var(--cp-text-muted, #526176);
+  font-weight: 500;
+}
+
+.cp-meta-row dd {
+  margin: 0;
+  color: var(--cp-text, #080B0D);
+  word-break: break-all;
+}
+
+.cp-notice {
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
 .cp-notice p {
   margin: 4px 0 0;
 }
+
 .cp-notice-caution {
-  background: var(--cp-warning-bg);
-  border: 1px solid var(--cp-warning-border);
-  color: var(--cp-warning);
+  background: #FFF5DE;
+  border: 1px solid rgba(139, 75, 0, 0.28);
+  color: #8B4B00;
 }
+
 .cp-notice-danger {
-  background: var(--cp-danger-bg);
-  border: 1px solid var(--cp-danger-border);
-  color: var(--cp-danger);
+  background: #FFF0F1;
+  border: 1px solid rgba(180, 35, 46, 0.28);
+  color: #B4232E;
 }
+
 .cp-billing-note {
   font-weight: 600;
 }
+
 .cp-option-group {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
 }
+
 .cp-option-title {
   margin: 0 0 2px;
   font-weight: 600;
   font-size: 13px;
+  color: var(--cp-text, #080B0D);
 }
+
 .cp-check-label {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   cursor: pointer;
+  font-size: 14px;
+  color: var(--cp-text-secondary, #303B50);
 }
+
 .cp-blocker-alert {
-  padding: 10px 12px;
-  border-radius: var(--cp-radius-sm);
-  background: var(--cp-danger-bg);
-  border: 1px solid var(--cp-danger-border);
-  color: var(--cp-danger);
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #FFF0F1;
+  border: 1px solid rgba(180, 35, 46, 0.28);
+  color: #B4232E;
   font-weight: 600;
   font-size: 13px;
 }
+
 .cp-reauth-required-box {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--cp-radius-sm);
-  background: var(--cp-warning-bg);
-  border: 1px solid var(--cp-warning-border);
-  color: var(--cp-warning);
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #FFF5DE;
+  border: 1px solid rgba(139, 75, 0, 0.28);
+  color: #8B4B00;
   font-size: 13px;
 }
+
 .cp-confirm-input-wrap {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
+
 .cp-confirm-label {
   font-size: 13px;
   font-weight: 600;
+  color: var(--cp-text, #080B0D);
 }
+
 .cp-modal-footer {
-  margin-top: 16px;
+  padding: 16px 24px calc(16px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--cp-border, #E3EAF0);
+  background: var(--cp-surface, #FFFFFF);
   display: flex;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1023px) {
+  .cp-modal-close-btn,
+  .cp-modal-footer .cp-btn {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 767px) {
+  .cp-modal-header {
+    padding: 16px 18px 14px;
+  }
+
+  .cp-modal-body {
+    padding: 18px;
+  }
+
+  .cp-modal-footer {
+    padding: 14px 18px max(18px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .cp-modal-close-btn,
+  .cp-modal-footer .cp-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
 }
 </style>

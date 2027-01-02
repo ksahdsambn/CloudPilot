@@ -67,7 +67,7 @@ async fn run_core_flow_at_viewport(
         .await?;
     assert_layout_clean(
         browser,
-        "[data-testid=\"overview-refresh-btn\"]",
+        "[data-testid=\"overview-create-instance-btn\"]",
         "overview",
     )
     .await?;

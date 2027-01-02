@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import AutomationModal from '../components/AutomationModal.vue'
 import AutomationSubnav from '../components/AutomationSubnav.vue'
 import { acquireConfirmationToken, automationApi } from '../api'
@@ -456,33 +458,45 @@ function formatTargets(ids: string[]): string {
   return ids.map((id) => instanceById.value.get(id)?.alias || id).join(', ')
 }
 
+const hasActiveFilters = computed(
+  () =>
+    searchText.value.trim() !== '' ||
+    kindFilter.value !== 'all' ||
+    actionFilter.value !== 'all' ||
+    statusFilter.value !== 'all',
+)
+
+function clearFilters() {
+  searchText.value = ''
+  kindFilter.value = 'all'
+  actionFilter.value = 'all'
+  statusFilter.value = 'all'
+}
+
 onMounted(() => {
   void loadData()
 })
 </script>
 
 <template>
-  <section class="cp-auto-page" data-testid="schedules-view">
-    <AutomationSubnav />
-
-    <header class="cp-auto-header">
-      <div class="cp-auto-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="排程列表" />
-        <h1>定时任务与到期策略</h1>
-        <p class="cp-auto-subtitle">
-          支持一次性、每日、每周、五字段 Cron 与到期策略；按 IANA 时区与 UTC 双轨试算未来 5 次执行时刻。
-          {{ isAdmin ? '（管理员可见全量排程）' : '（仅管理本人名下实例排程）' }}
-        </p>
-      </div>
-      <div class="cp-auto-actions">
+  <section class="cp-page cp-auto-page" data-testid="schedules-view">
+    <PageHeader
+      title="定时与到期策略"
+      :count="schedules.length"
+      count-label="定时与到期策略总数"
+      :subtitle="`按 IANA 时区与 UTC 双轨试算未来 5 次执行时刻。${isAdmin ? '（管理员可见全量排程）' : '（仅管理本人名下实例排程）'}`"
+    >
+      <template #actions>
         <button
           type="button"
           class="cp-btn"
           data-testid="refresh-schedules-btn"
           :disabled="loading"
+          :aria-busy="loading"
           @click="loadData"
         >
-          刷新
+          <CpIcon name="refresh" :size="16" />
+          <span>刷新</span>
         </button>
         <DisabledActionHint
           id="create-schedule-hint"
@@ -499,12 +513,15 @@ onMounted(() => {
               :title="title"
               @click="openCreateModal"
             >
-              + 新建定时/到期策略
+              <CpIcon name="plus" :size="16" />
+              <span>新建定时/到期策略</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
+
+    <AutomationSubnav />
 
     <ErrorBanner :error="localError" allow-retry :retrying="loading" @dismiss="localError = null" @retry="loadData" />
 
@@ -521,15 +538,15 @@ onMounted(() => {
     <div class="cp-grid-3">
       <div class="cp-kpi-card">
         <div class="cp-kpi-label">排程总数</div>
-        <div class="cp-kpi-value" data-testid="schedules-total-count">{{ schedules.length }}</div>
+        <div class="cp-kpi-value cp-num" data-testid="schedules-total-count">{{ schedules.length }}</div>
       </div>
       <div class="cp-kpi-card">
         <div class="cp-kpi-label">启用中</div>
-        <div class="cp-kpi-value" data-testid="schedules-enabled-count">{{ enabledCount }}</div>
+        <div class="cp-kpi-value cp-num" data-testid="schedules-enabled-count">{{ enabledCount }}</div>
       </div>
       <div class="cp-kpi-card">
         <div class="cp-kpi-label">到期策略数</div>
-        <div class="cp-kpi-value" data-testid="schedules-expiry-count">{{ expirationCount }}</div>
+        <div class="cp-kpi-value cp-num" data-testid="schedules-expiry-count">{{ expirationCount }}</div>
       </div>
     </div>
 
@@ -568,205 +585,238 @@ onMounted(() => {
             <option value="paused">已暂停</option>
           </select>
         </div>
+        <div v-if="hasActiveFilters" style="display: flex; align-items: flex-end">
+          <button type="button" class="cp-btn cp-btn-ghost" data-testid="clear-schedules-filters-btn" @click="clearFilters">
+            清除筛选
+          </button>
+        </div>
       </div>
     </div>
 
-    <div v-if="loading" class="cp-card" aria-busy="true">
-      <div class="cp-skeleton-line" style="width: 60%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 90%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 75%" />
+    <div v-if="loading" class="cp-skeleton-card" aria-busy="true" aria-label="正在加载定时与到期策略">
+      <div class="cp-skeleton-line" style="width: 42%" />
+      <div class="cp-skeleton-row" />
+      <div class="cp-skeleton-row" />
+      <div class="cp-skeleton-row" />
     </div>
 
-    <div v-else-if="filteredSchedules.length === 0" class="cp-card cp-empty-state" data-testid="schedules-empty">
-      <p>暂无匹配的定时或到期策略。</p>
-    </div>
+    <EmptyState
+      v-else-if="filteredSchedules.length === 0"
+      icon="calendar"
+      :title="schedules.length === 0 ? '暂无定时或到期策略' : '暂无匹配的定时或到期策略'"
+      :description="
+        schedules.length === 0
+          ? '创建定时开关机、自动快照、轮换 IP 或到期提醒/销毁策略后，将按 IANA 时区自动调度。'
+          : '请调整搜索关键词、触发类型、执行动作或状态筛选条件。'
+      "
+      data-testid="schedules-empty"
+    >
+      <template #actions>
+        <button v-if="hasActiveFilters" type="button" class="cp-btn" @click="clearFilters">清除筛选</button>
+        <button
+          v-else-if="canWrite"
+          type="button"
+          class="cp-btn cp-btn-primary"
+          @click="openCreateModal"
+        >
+          <CpIcon name="plus" :size="16" />
+          <span>新建定时/到期策略</span>
+        </button>
+      </template>
+    </EmptyState>
 
     <template v-else>
-      <div class="cp-card cp-table-wrap">
-        <table class="cp-table" data-testid="schedules-table">
-          <thead>
-            <tr>
-              <th>名称与版本</th>
-              <th>类型与表达式</th>
-              <th>动作</th>
-              <th>目标实例</th>
-              <th>未来执行预览（UTC / IANA 本地）</th>
-              <th>最近执行结果</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in filteredSchedules" :key="item.id" :data-testid="`schedule-row-${item.id}`">
-              <td>
-                <strong>{{ item.name }}</strong>
-                <div class="cp-field-help">ID: <code>{{ item.id }}</code> · v{{ item.version }}</div>
-              </td>
-              <td>
-                <span class="cp-badge">{{ SCHEDULE_KIND_LABELS[item.kind] }}</span>
-                <div class="cp-field-help">
-                  <code v-if="item.cron_expr">{{ item.cron_expr }}</code>
-                  <span v-else-if="item.run_at">{{ formatInTimezone(item.run_at, item.timezone) }}</span>
-                  <span v-else-if="item.duration_minutes">{{ item.duration_minutes }} 分钟</span>
-                </div>
-                <div class="cp-field-help">时区：{{ item.timezone }}</div>
-              </td>
-              <td>
-                <span
-                  class="cp-badge"
-                  :class="item.action === 'expire_destroy' ? 'cp-badge-danger' : 'cp-badge-primary'"
-                >
-                  {{ SCHEDULE_ACTION_LABELS[item.action] }}
-                </span>
-              </td>
-              <td>{{ formatTargets(item.target_instance_ids) }}</td>
-              <td>
-                <div v-if="item.next_runs_utc.length > 0">
-                  <div>UTC: {{ formatUtcDateTime(item.next_runs_utc[0]) }}</div>
+      <div class="cp-table-card">
+        <div class="cp-table-wrap">
+          <table class="cp-table" data-testid="schedules-table">
+            <thead>
+              <tr>
+                <th>名称与版本</th>
+                <th>类型与表达式</th>
+                <th>动作</th>
+                <th>目标实例</th>
+                <th>未来 5 次执行预览（UTC / IANA 本地）</th>
+                <th>最近执行结果</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in filteredSchedules" :key="item.id" :data-testid="`schedule-row-${item.id}`">
+                <td>
+                  <strong>{{ item.name }}</strong>
+                  <div class="cp-field-help">ID: <code class="cp-mono">{{ item.id }}</code> · v{{ item.version }}</div>
+                </td>
+                <td>
+                  <span class="cp-badge">{{ SCHEDULE_KIND_LABELS[item.kind] }}</span>
                   <div class="cp-field-help">
-                    本地: {{ item.next_runs_local?.[0] || formatInTimezone(item.next_runs_utc[0], item.timezone) }}
+                    <code v-if="item.cron_expr" class="cp-mono">{{ item.cron_expr }}</code>
+                    <span v-else-if="item.run_at">{{ formatInTimezone(item.run_at, item.timezone) }}</span>
+                    <span v-else-if="item.duration_minutes">{{ item.duration_minutes }} 分钟</span>
                   </div>
-                </div>
-                <span v-else class="cp-field-help">无待执行计划</span>
-                <button
-                  type="button"
-                  class="cp-btn cp-btn-sm"
-                  style="margin-top: 4px"
-                  :data-testid="`preview-existing-${item.id}`"
-                  @click="openInspectModal(item)"
-                >
-                  试算未来 5 次
-                </button>
-              </td>
-              <td>
-                <span v-if="item.last_result">{{ item.last_result }}</span>
-                <span v-else class="cp-field-help">尚未执行</span>
-                <div style="margin-top: 4px">
-                  <RouterLink
-                    v-if="item.target_instance_ids[0]"
-                    :to="`/automation/jobs?target_id=${encodeURIComponent(item.target_instance_ids[0])}`"
+                  <div class="cp-field-help">时区：{{ item.timezone }}</div>
+                </td>
+                <td>
+                  <span
+                    class="cp-badge"
+                    :class="item.action === 'expire_destroy' ? 'cp-badge-danger' : 'cp-badge-primary'"
                   >
-                    查看执行记录
-                  </RouterLink>
-                </div>
-              </td>
-              <td>
-                <span
-                  class="cp-badge"
-                  :class="item.enabled ? 'cp-badge-success' : 'cp-badge-warning'"
-                >
-                  <span aria-hidden="true">{{ item.enabled ? '●' : '⏸' }}</span>
-                  {{ item.enabled ? '已启用' : '已暂停' }}
-                </span>
-              </td>
-              <td>
-                <div class="cp-row-actions">
-                  <DisabledActionHint
-                    :id="`toggle-sched-${item.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    {{ SCHEDULE_ACTION_LABELS[item.action] }}
+                  </span>
+                </td>
+                <td>{{ formatTargets(item.target_instance_ids) }}</td>
+                <td>
+                  <div v-if="item.next_runs_utc.length > 0">
+                    <div class="cp-num">UTC: {{ formatUtcDateTime(item.next_runs_utc[0]) }}</div>
+                    <div class="cp-field-help cp-num">
+                      本地: {{ item.next_runs_local?.[0] || formatInTimezone(item.next_runs_utc[0], item.timezone) }}
+                    </div>
+                  </div>
+                  <span v-else class="cp-field-help">无待执行计划</span>
+                  <button
+                    type="button"
+                    class="cp-btn cp-btn-sm"
+                    style="margin-top: 6px"
+                    :data-testid="`preview-existing-${item.id}`"
+                    @click="openInspectModal(item)"
                   >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`toggle-schedule-${item.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="toggleScheduleEnabled(item)"
-                      >
-                        {{ item.enabled ? '暂停' : '恢复' }}
-                      </button>
-                    </template>
-                  </DisabledActionHint>
+                    <CpIcon name="clock" :size="14" />
+                    <span>试算未来 5 次</span>
+                  </button>
+                </td>
+                <td>
+                  <span v-if="item.last_result">{{ item.last_result }}</span>
+                  <span v-else class="cp-field-help">尚未执行</span>
+                  <div style="margin-top: 4px">
+                    <RouterLink
+                      v-if="item.target_instance_ids[0]"
+                      :to="`/automation/jobs?target_id=${encodeURIComponent(item.target_instance_ids[0])}`"
+                      class="cp-field-help"
+                      style="color: var(--cp-primary); font-weight: 600; text-decoration: none"
+                    >
+                      查看执行记录 ↗
+                    </RouterLink>
+                  </div>
+                </td>
+                <td>
+                  <span
+                    class="cp-badge"
+                    :class="item.enabled ? 'cp-badge-success' : 'cp-badge-warning'"
+                  >
+                    <span class="cp-status-dot" :class="item.enabled ? 'cp-status-dot--success' : 'cp-status-dot--warning'" aria-hidden="true" />
+                    {{ item.enabled ? '已启用' : '已暂停' }}
+                  </span>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <DisabledActionHint
+                      :id="`toggle-sched-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`toggle-schedule-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="toggleScheduleEnabled(item)"
+                        >
+                          <CpIcon :name="item.enabled ? 'pause' : 'play'" :size="14" />
+                          <span>{{ item.enabled ? '暂停' : '恢复' }}</span>
+                        </button>
+                      </template>
+                    </DisabledActionHint>
 
-                  <DisabledActionHint
-                    :id="`run-sched-${item.id}`"
-                    :disabled="!canWrite || !item.enabled"
-                    :reason-code="!canWrite ? 'READONLY_OR_INSUFFICIENT_SCOPE' : undefined"
-                    :reason="!canWrite ? undefined : '排程处于暂停状态，请先恢复后再立即执行'"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-primary"
-                        :data-testid="`run-schedule-${item.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="handleRunNow(item)"
-                      >
-                        立即执行
-                      </button>
-                    </template>
-                  </DisabledActionHint>
+                    <DisabledActionHint
+                      :id="`run-sched-${item.id}`"
+                      :disabled="!canWrite || !item.enabled"
+                      :reason-code="!canWrite ? 'READONLY_OR_INSUFFICIENT_SCOPE' : undefined"
+                      :reason="!canWrite ? undefined : '排程处于暂停状态，请先恢复后再立即执行'"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-primary"
+                          :data-testid="`run-schedule-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="handleRunNow(item)"
+                        >
+                          立即执行
+                        </button>
+                      </template>
+                    </DisabledActionHint>
 
-                  <DisabledActionHint
-                    v-if="canExtendSchedule(item)"
-                    :id="`extend-sched-${item.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`extend-schedule-${item.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="openExtendModal(item)"
-                      >
-                        延长到期
-                      </button>
-                    </template>
-                  </DisabledActionHint>
+                    <DisabledActionHint
+                      v-if="canExtendSchedule(item)"
+                      :id="`extend-sched-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`extend-schedule-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="openExtendModal(item)"
+                        >
+                          延长到期
+                        </button>
+                      </template>
+                    </DisabledActionHint>
 
-                  <DisabledActionHint
-                    :id="`edit-sched-${item.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`edit-schedule-${item.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="openEditModal(item)"
-                      >
-                        编辑
-                      </button>
-                    </template>
-                  </DisabledActionHint>
+                    <DisabledActionHint
+                      :id="`edit-sched-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`edit-schedule-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="openEditModal(item)"
+                        >
+                          编辑
+                        </button>
+                      </template>
+                    </DisabledActionHint>
 
-                  <DisabledActionHint
-                    :id="`del-sched-${item.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-danger"
-                        :data-testid="`delete-schedule-${item.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="openDeleteModal(item)"
-                      >
-                        删除
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                    <DisabledActionHint
+                      :id="`del-sched-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-danger"
+                          :data-testid="`delete-schedule-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="openDeleteModal(item)"
+                        >
+                          删除
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="cp-mobile-cards" data-testid="schedules-mobile-cards">
@@ -778,16 +828,25 @@ onMounted(() => {
             </span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>类型 / 动作</span>
+            <span class="cp-text-muted">类型 / 动作</span>
             <span>{{ SCHEDULE_KIND_LABELS[item.kind] }} · {{ SCHEDULE_ACTION_LABELS[item.action] }}</span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>时区</span>
-            <span>{{ item.timezone }}</span>
+            <span class="cp-text-muted">表达式 / 时区</span>
+            <span>
+              <code v-if="item.cron_expr" class="cp-mono">{{ item.cron_expr }}</code>
+              <span v-else-if="item.run_at">{{ formatInTimezone(item.run_at, item.timezone) }}</span>
+              <span v-else-if="item.duration_minutes">{{ item.duration_minutes }} 分钟</span>
+              · {{ item.timezone }}
+            </span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>目标</span>
+            <span class="cp-text-muted">目标实例</span>
             <span>{{ formatTargets(item.target_instance_ids) }}</span>
+          </div>
+          <div v-if="item.next_runs_utc.length > 0" class="cp-mobile-card-row">
+            <span class="cp-text-muted">下次执行</span>
+            <span class="cp-num">{{ formatUtcDateTime(item.next_runs_utc[0]) }}</span>
           </div>
           <div class="cp-row-actions">
             <button type="button" class="cp-btn cp-btn-sm" @click="openInspectModal(item)">未来 5 次</button>
@@ -798,6 +857,31 @@ onMounted(() => {
               @click="toggleScheduleEnabled(item)"
             >
               {{ item.enabled ? '暂停' : '恢复' }}
+            </button>
+            <button
+              type="button"
+              class="cp-btn cp-btn-sm cp-btn-primary"
+              :disabled="!canWrite || !item.enabled"
+              @click="handleRunNow(item)"
+            >
+              立即执行
+            </button>
+            <button
+              v-if="canExtendSchedule(item)"
+              type="button"
+              class="cp-btn cp-btn-sm"
+              :disabled="!canWrite"
+              @click="openExtendModal(item)"
+            >
+              延长到期
+            </button>
+            <button
+              type="button"
+              class="cp-btn cp-btn-sm"
+              :disabled="!canWrite"
+              @click="openEditModal(item)"
+            >
+              编辑
             </button>
             <button
               type="button"

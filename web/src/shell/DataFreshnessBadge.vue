@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import CpIcon from '@/components/CpIcon.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -45,8 +46,10 @@ const formattedTime = computed(() => {
 })
 
 const badgeClass = computed(() => {
-  if (parsedMs.value === null) return 'cp-badge'
-  return isStale.value ? 'cp-badge cp-badge-warning' : 'cp-badge cp-badge-success'
+  if (parsedMs.value === null) return 'cp-badge cp-freshness-badge cp-freshness-neutral'
+  return isStale.value
+    ? 'cp-badge cp-badge-warning cp-freshness-badge'
+    : 'cp-badge cp-badge-success cp-freshness-badge'
 })
 </script>
 
@@ -57,13 +60,24 @@ const badgeClass = computed(() => {
     :aria-label="`${label}：${formattedTime}${isStale ? '（可能已过期）' : ''}`"
     data-testid="data-freshness-badge"
   >
-    <span aria-hidden="true">{{ isStale ? '⚠' : '⏱' }}</span>
+    <CpIcon :name="isStale ? 'warning' : 'clock'" :size="13" />
     <span>{{ label }}：{{ formattedTime }}</span>
     <span v-if="isStale" class="cp-stale-tag">已超过 {{ staleMinutes }} 分钟</span>
   </span>
 </template>
 
 <style scoped>
+.cp-freshness-badge {
+  font-variant-numeric: tabular-nums;
+  border-radius: 10px;
+}
+
+.cp-freshness-neutral {
+  background: #EFF2F6;
+  color: #374151;
+  border-color: rgba(55, 65, 81, 0.16);
+}
+
 .cp-stale-tag {
   font-weight: 700;
 }

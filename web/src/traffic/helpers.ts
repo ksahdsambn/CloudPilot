@@ -1,4 +1,5 @@
 import type { ApiSchemas } from '@/api/client'
+import type { TrafficTrendPoint } from '@/charts/TrafficTrendChart.vue'
 
 export type TrafficUnit = ApiSchemas['TrafficUnit']
 export type TrafficBucket = ApiSchemas['TrafficBucket']
@@ -430,6 +431,139 @@ export function formatUtcDateTime(iso: string | null | undefined): string {
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return iso
   return d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+}
+
+export function formatLocalDateTime(
+  iso: string | null | undefined,
+  timezone?: string | null,
+): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  try {
+    const fmt = new Intl.DateTimeFormat('zh-CN', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      ...(timezone ? { timeZone: timezone } : {}),
+    })
+    return `${fmt.format(d)}${timezone ? ` (${timezone})` : ' (本地)'}`
+  } catch {
+    return d.toLocaleString('zh-CN', { hour12: false })
+  }
+}
+
+export function formatHalfOpenBucketRange(startIso: string, endIso: string): string {
+  const startStr = formatUtcDateTime(startIso).replace(' UTC', '')
+  const endStr = formatUtcDateTime(endIso).replace(' UTC', '')
+  return `[${startStr}, ${endStr}) UTC`
+}
+
+export function safeQuotaPercent(
+  usedBytes: number | null | undefined,
+  quotaBytes: number | null | undefined,
+): { percentText: string; barWidth: number; isExceeded: boolean } | null {
+  if (
+    quotaBytes === null ||
+    quotaBytes === undefined ||
+    !Number.isFinite(quotaBytes) ||
+    quotaBytes <= 0
+  ) {
+    return null
+  }
+  if (usedBytes === null || usedBytes === undefined || !Number.isFinite(usedBytes)) {
+    return null
+  }
+  const pct = Math.max(0, (usedBytes / quotaBytes) * 100)
+  return {
+    percentText: `${pct.toFixed(1)}%`,
+    barWidth: Math.min(100, pct),
+    isExceeded: usedBytes > quotaBytes,
+  }
+}
+
+export function mapTrafficBucketsToTrendPoints(
+  buckets: readonly TrafficBucket[],
+  options?: { includeForecast?: boolean; forecastSteps?: number },
+): TrafficTrendPoint[] {
+  const sorted = [...buckets].sort((a, b) => a.bucket_start.localeCompare(b.bucket_start))
+  const points: TrafficTrendPoint[] = sorted.map((b) => {
+    const isGap = b.status === 'missing' || b.status === 'negative_anomaly'
+    const rawIn =
+      !isGap && typeof b.network_in_bytes === 'number' && Number.isFinite(b.network_in_bytes)
+        ? b.network_in_bytes
+        : null
+    const rawOut =
+      !isGap && typeof b.network_out_bytes === 'number' && Number.isFinite(b.network_out_bytes)
+        ? b.network_out_bytes
+        : null
+    const rawTotal =
+      !isGap && typeof b.total_bytes === 'number' && Number.isFinite(b.total_bytes)
+        ? b.total_bytes
+        : null
+
+    const isLegacyTotalOnly = rawIn === null && rawOut === null && rawTotal !== null
+    const startUtc = formatUtcDateTime(b.bucket_start).replace(' UTC', '')
+    const shortLabel = b.granularity_seconds >= 86400 ? startUtc.slice(0, 10) : startUtc.slice(5, 16)
+
+    return {
+      label: shortLabel,
+      timestamp: formatHalfOpenBucketRange(b.bucket_start, b.bucket_end),
+      bytesIn: rawIn,
+      bytesOut: rawOut,
+      totalBytes: rawTotal,
+      isForecast: false,
+      qualityLabel: BUCKET_STATUS_META[b.status]?.label ?? b.status,
+      isLegacyTotalOnly,
+    }
+  })
+
+  if (options?.includeForecast && sorted.length > 0) {
+    const validTotals = points
+      .map((p) => {
+        if (typeof p.totalBytes === 'number' && p.totalBytes >= 0) return p.totalBytes
+        if (typeof p.bytesIn === 'number' && typeof p.bytesOut === 'number') {
+          return Math.max(0, p.bytesIn + p.bytesOut)
+        }
+        return null
+      })
+      .filter((v): v is number => v !== null)
+
+    if (validTotals.length > 0) {
+      const avg = Math.round(validTotals.reduce((acc, n) => acc + n, 0) / validTotals.length)
+      const lastBucket = sorted[sorted.length - 1]!
+      const lastEndMs = Date.parse(lastBucket.bucket_end)
+      const stepMs = Math.max(60_000, (lastBucket.granularity_seconds || 3600) * 1000)
+      const steps = Math.max(1, options.forecastSteps ?? 4)
+      for (let i = 1; i <= steps; i++) {
+        const startMs = Number.isFinite(lastEndMs) ? lastEndMs + (i - 1) * stepMs : NaN
+        const endMs = Number.isFinite(startMs) ? startMs + stepMs : NaN
+        const startIso = Number.isFinite(startMs) ? new Date(startMs).toISOString() : ''
+        const endIso = Number.isFinite(endMs) ? new Date(endMs).toISOString() : ''
+        const shortLabel = startIso
+          ? `${startIso.replace('T', ' ').slice(5, 16)} (预测)`
+          : `+${i} (预测)`
+        points.push({
+          label: shortLabel,
+          timestamp:
+            startIso && endIso
+              ? `${formatHalfOpenBucketRange(startIso, endIso)} · 预测`
+              : `预测 +${i}`,
+          bytesIn: null,
+          bytesOut: null,
+          totalBytes: avg,
+          isForecast: true,
+          qualityLabel: '趋势预测',
+        })
+      }
+    }
+  }
+
+  return points
 }
 
 export function currentUtcMonth(now = new Date()): string {

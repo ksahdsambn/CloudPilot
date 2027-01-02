@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
+import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import AccessModal from '../components/AccessModal.vue'
 import { accessApi, acquireConfirmationToken } from '../api'
 import '../access.css'
@@ -22,7 +25,6 @@ import {
 const auth = useAuthStore()
 
 const loading = ref(true)
-const updatedAt = ref<string | null>(null)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
 
@@ -111,6 +113,27 @@ const editRoleDowngradeBlocked = computed(() => {
   return isLastActiveSuperAdmin(editingUser.value) && editForm.role !== 'super_admin'
 })
 
+function closeCreateModal() {
+  createOpen.value = false
+  createForm.username = ''
+  createForm.email = ''
+  createForm.display_name = ''
+  createForm.password = ''
+  createForm.expires_at_local = ''
+}
+
+function closeInviteModal() {
+  inviteOpen.value = false
+  createdInviteResult.value = null
+  inviteForm.email = ''
+  inviteForm.user_expires_at_local = ''
+}
+
+function closeResetTokenModal() {
+  resetTokenModalOpen.value = false
+  issuedResetToken.value = null
+}
+
 async function loadUsers() {
   if (!isAdmin.value) {
     loading.value = false
@@ -121,7 +144,7 @@ async function loadUsers() {
   try {
     const res = await accessApi.listUsers({ limit: 100 })
     users.value = res.items
-    updatedAt.value = new Date().toISOString()
+    auth.markDataFresh()
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
@@ -133,6 +156,7 @@ async function handleCreateUser() {
   if (!canCreateUser.value) return
   createBusy.value = true
   localError.value = null
+  notice.value = ''
   try {
     const created = await accessApi.createUser({
       username: createForm.username.trim(),
@@ -144,12 +168,7 @@ async function handleCreateUser() {
       timezone: createForm.timezone,
     })
     users.value = [created, ...users.value]
-    createOpen.value = false
-    createForm.username = ''
-    createForm.email = ''
-    createForm.display_name = ''
-    createForm.password = ''
-    createForm.expires_at_local = ''
+    closeCreateModal()
     notice.value = `已创建用户「${created.username}」。`
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
@@ -161,6 +180,7 @@ async function handleCreateUser() {
 async function handleCreateInvitation() {
   inviteBusy.value = true
   localError.value = null
+  notice.value = ''
   try {
     createdInviteResult.value = await accessApi.createInvitation({
       email: inviteForm.email.trim(),
@@ -188,6 +208,7 @@ async function handleSaveEdit() {
   if (!editingUser.value || editRoleDowngradeBlocked.value) return
   editBusy.value = true
   localError.value = null
+  notice.value = ''
   try {
     const body: ApiSchemas['UpdateUserRequest'] = {
       display_name: editForm.display_name.trim() || null,
@@ -222,6 +243,7 @@ async function confirmDisableUser() {
   if (!disablingUser.value) return
   disableBusy.value = true
   localError.value = null
+  notice.value = ''
   try {
     const target = disablingUser.value
     const token = await acquireConfirmationToken({
@@ -244,6 +266,7 @@ async function confirmDisableUser() {
 
 async function handleEnableUser(user: ApiSchemas['UserProfile']) {
   localError.value = null
+  notice.value = ''
   try {
     const updated = await accessApi.enableUser(user.id)
     users.value = users.value.map((u) => (u.id === updated.id ? updated : u))
@@ -255,6 +278,7 @@ async function handleEnableUser(user: ApiSchemas['UserProfile']) {
 
 async function handleForceLogout(user: ApiSchemas['UserProfile']) {
   localError.value = null
+  notice.value = ''
   try {
     const res = await accessApi.forceLogoutUser(user.id)
     notice.value = `已强制下线用户「${user.username}」（撤销 ${res.revoked_sessions ?? 0} 个会话并断开 SSE）。`
@@ -265,6 +289,7 @@ async function handleForceLogout(user: ApiSchemas['UserProfile']) {
 
 async function handleAdminResetPassword(user: ApiSchemas['UserProfile']) {
   localError.value = null
+  notice.value = ''
   try {
     const res = await accessApi.adminResetUserPassword(user.id)
     issuedResetToken.value = {
@@ -286,55 +311,63 @@ function buildInviteUrl(token: string): string {
 onMounted(() => {
   void loadUsers()
 })
+
+onBeforeUnmount(() => {
+  closeCreateModal()
+  closeInviteModal()
+  closeResetTokenModal()
+})
 </script>
 
 <template>
-  <section class="cp-access-page" aria-label="用户管理与生命周期">
-    <header class="cp-access-header">
-      <div class="cp-access-title-group">
-        <span class="cp-badge cp-badge-primary">身份与访问控制 · ID-01 / ID-02</span>
-        <h1>用户管理与生命周期</h1>
-        <p class="cp-access-subtitle">
-          创建/邀请用户、调整角色与账号有效期、禁用/启用、强制下线及配置多维资源配额。
-        </p>
-      </div>
-      <div class="cp-access-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="用户列表" />
-        <router-link to="/users/invitations" class="cp-btn cp-btn-sm">邀请管理</router-link>
-        <router-link to="/users/transfers" class="cp-btn cp-btn-sm">所有权转移</router-link>
+  <section class="cp-page" aria-label="用户管理与生命周期">
+    <PageHeader
+      title="用户管理"
+      :count="isAdmin ? filteredUsers.length : null"
+      subtitle="邀请或新建用户、调整角色与账号有效期、强制下线、重置密码及配置多维资源配额。"
+      :show-search-link="true"
+      :show-bell-link="true"
+    >
+      <template v-if="isAdmin" #actions>
+        <router-link to="/users/invitations" class="cp-btn cp-btn-sm">
+          邀请管理
+        </router-link>
+        <router-link to="/users/transfers" class="cp-btn cp-btn-sm">
+          所有权转移
+        </router-link>
         <button
-          v-if="isAdmin"
           type="button"
           class="cp-btn cp-btn-sm"
-          data-testid="open-invite-modal-btn"
-          @click="createdInviteResult = null; inviteOpen = true"
-        >
-          + 发送 24h 邀请
-        </button>
-        <button
-          v-if="isAdmin"
-          type="button"
-          class="cp-btn cp-btn-sm cp-btn-primary"
           data-testid="open-create-user-btn"
           @click="createOpen = true"
         >
-          + 新建用户
+          新建用户
         </button>
-      </div>
-    </header>
+        <button
+          type="button"
+          class="cp-btn cp-btn-primary cp-btn-hero"
+          data-testid="open-invite-modal-btn"
+          @click="createdInviteResult = null; inviteOpen = true"
+        >
+          <CpIcon name="plus" :size="18" />
+          <span>邀请用户</span>
+        </button>
+      </template>
+    </PageHeader>
 
     <div v-if="!isAdmin" class="cp-notice-box cp-notice-danger" role="alert" data-testid="users-forbidden-notice">
       当前角色无权访问全局用户管理（仅限超级管理员）。
     </div>
 
-    <div class="cp-form-stack" v-else>
+    <div v-else class="cp-form-stack">
       <ErrorBanner :error="localError" @dismiss="localError = null" />
 
       <div v-if="notice" class="cp-notice-box cp-notice-success" role="status" data-testid="users-notice">
         {{ notice }}
       </div>
 
-      <div class="cp-card cp-access-header" style="align-items: flex-end;">
+      <!-- Filter Bar -->
+      <div class="cp-card cp-users-toolbar">
         <div class="cp-grid-3" style="flex: 1; min-width: 260px;">
           <div class="cp-field-group">
             <label for="users-search">搜索用户名/邮箱</label>
@@ -364,128 +397,170 @@ onMounted(() => {
             </select>
           </div>
         </div>
-        <button type="button" class="cp-btn cp-btn-sm" @click="loadUsers">刷新</button>
+        <button type="button" class="cp-btn cp-btn-sm" @click="loadUsers">
+          <CpIcon name="refresh" :size="16" />
+          <span>刷新</span>
+        </button>
       </div>
 
-      <div v-if="loading" class="cp-card cp-form-stack" role="status">
-        <div class="cp-skeleton-line" style="width: 70%" />
-        <div class="cp-skeleton-line" style="width: 90%" />
-        <div class="cp-skeleton-line" style="width: 60%" />
+      <!-- Loading Skeleton -->
+      <div v-if="loading" class="cp-skeleton-card" role="status" aria-label="正在加载用户列表">
+        <div class="cp-skeleton-row" />
+        <div class="cp-skeleton-row" />
+        <div class="cp-skeleton-row" />
       </div>
 
-      <div class="cp-form-stack" v-else>
-        <div class="cp-card cp-table-wrap">
-          <table class="cp-table">
-            <thead>
-              <tr>
-                <th>用户</th>
-                <th>角色</th>
-                <th>状态</th>
-                <th>MFA 绑定</th>
-                <th>有效期 (UTC)</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="user in filteredUsers" :key="user.id" :data-testid="`user-row-${user.id}`">
-                <td>
-                  <strong>{{ user.display_name || user.username }}</strong>
-                  <div class="cp-field-help">{{ user.username }} · {{ user.email }}</div>
-                </td>
-                <td>
-                  <span :class="ROLE_META[user.role].badgeClass">{{ ROLE_META[user.role].label }}</span>
-                </td>
-                <td>
-                  <span class="cp-badge" :class="user.disabled ? 'cp-badge-danger' : 'cp-badge-success'">
-                    {{ user.disabled ? '✕ 已禁用' : '✓ 正常' }}
-                  </span>
-                </td>
-                <td>
-                  <div class="cp-chip-list">
-                    <span class="cp-badge" :class="user.totp_enabled ? 'cp-badge-success' : ''">
-                      TOTP: {{ user.totp_enabled ? '开' : '关' }}
+      <EmptyState
+        v-else-if="filteredUsers.length === 0"
+        icon="users"
+        title="没有符合条件的用户"
+        description="尝试清空搜索或筛选条件，或邀请新成员加入控制台。"
+      />
+
+      <div v-else class="cp-form-stack">
+        <!-- Desktop Table Card -->
+        <div class="cp-table-card">
+          <div class="cp-table-wrap">
+            <table class="cp-table">
+              <thead>
+                <tr>
+                  <th>用户</th>
+                  <th>角色</th>
+                  <th>状态</th>
+                  <th>有效期 (UTC)</th>
+                  <th>MFA 绑定</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="user in filteredUsers" :key="user.id" :data-testid="`user-row-${user.id}`">
+                  <td>
+                    <div class="cp-user-cell">
+                      <UserAvatar :name="user.display_name || user.username" :size="36" />
+                      <div class="cp-user-identity">
+                        <strong>{{ user.display_name || user.username }}</strong>
+                        <div class="cp-field-help">{{ user.username }} · {{ user.email }}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <span :class="ROLE_META[user.role].badgeClass">{{ ROLE_META[user.role].label }}</span>
+                  </td>
+                  <td>
+                    <span class="cp-badge" :class="user.disabled ? 'cp-badge-danger' : 'cp-badge-success'">
+                      <span
+                        class="cp-status-dot"
+                        :class="user.disabled ? 'cp-status-dot--danger' : 'cp-status-dot--success'"
+                        aria-hidden="true"
+                      />
+                      <span>{{ user.disabled ? '已禁用' : '正常' }}</span>
                     </span>
-                    <span class="cp-badge" :class="user.passkey_count > 0 ? 'cp-badge-success' : ''">
-                      Passkey: {{ user.passkey_count }}
-                    </span>
-                  </div>
-                </td>
-                <td>{{ user.expires_at ? formatUtcDateTime(user.expires_at) : '永久有效' }}</td>
-                <td>
-                  <div class="cp-row-actions">
-                    <router-link
-                      :to="`/users/${user.id}`"
-                      class="cp-btn cp-btn-sm cp-btn-primary"
-                      :data-testid="`user-quota-link-${user.id}`"
-                    >
-                      配额与详情
-                    </router-link>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm"
-                      :data-testid="`edit-user-btn-${user.id}`"
-                      @click="openEditModal(user)"
-                    >
-                      角色/有效期
-                    </button>
-                    <DisabledActionHint
-                      v-if="!user.disabled"
-                      :id="`disable-user-${user.id}`"
-                      :disabled="isLastActiveSuperAdmin(user)"
-                      reason="系统至少需保留一名可登录的超级管理员，不可禁用最后一名超级管理员"
-                    >
-                      <template #default="{ describedBy }">
-                        <button
-                          type="button"
-                          class="cp-btn cp-btn-sm cp-btn-danger"
-                          :disabled="isLastActiveSuperAdmin(user)"
-                          :aria-describedby="describedBy"
-                          :data-testid="`disable-user-btn-${user.id}`"
-                          @click="requestDisableUser(user)"
-                        >
-                          禁用
-                        </button>
-                      </template>
-                    </DisabledActionHint>
-                    <button
-                      v-else
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-primary"
-                      :data-testid="`enable-user-btn-${user.id}`"
-                      @click="handleEnableUser(user)"
-                    >
-                      恢复启用
-                    </button>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-warning"
-                      :data-testid="`force-logout-btn-${user.id}`"
-                      @click="handleForceLogout(user)"
-                    >
-                      强制下线
-                    </button>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm"
-                      :data-testid="`reset-pw-btn-${user.id}`"
-                      @click="handleAdminResetPassword(user)"
-                    >
-                      重置密码
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+                  </td>
+                  <td class="cp-num">
+                    {{ user.expires_at ? formatUtcDateTime(user.expires_at) : '永久有效' }}
+                  </td>
+                  <td>
+                    <div class="cp-chip-list">
+                      <span class="cp-badge" :class="user.totp_enabled ? 'cp-badge-success' : ''">
+                        TOTP: {{ user.totp_enabled ? '开' : '关' }}
+                      </span>
+                      <span class="cp-badge cp-num" :class="user.passkey_count > 0 ? 'cp-badge-success' : ''">
+                        Passkey: {{ user.passkey_count }}
+                      </span>
+                    </div>
+                  </td>
+                  <td>
+                    <div class="cp-row-actions">
+                      <router-link
+                        :to="`/users/${user.id}`"
+                        class="cp-btn cp-btn-sm cp-btn-primary"
+                        :data-testid="`user-quota-link-${user.id}`"
+                      >
+                        配额与详情
+                      </router-link>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm"
+                        :data-testid="`edit-user-btn-${user.id}`"
+                        @click="openEditModal(user)"
+                      >
+                        角色/有效期
+                      </button>
+                      <DisabledActionHint
+                        v-if="!user.disabled"
+                        :id="`disable-user-${user.id}`"
+                        :disabled="isLastActiveSuperAdmin(user)"
+                        reason="系统至少需保留一名可登录的超级管理员，不可禁用最后一名超级管理员"
+                      >
+                        <template #default="{ describedBy }">
+                          <button
+                            type="button"
+                            class="cp-btn cp-btn-sm cp-btn-danger"
+                            :disabled="isLastActiveSuperAdmin(user)"
+                            :aria-describedby="describedBy"
+                            :data-testid="`disable-user-btn-${user.id}`"
+                            @click="requestDisableUser(user)"
+                          >
+                            禁用
+                          </button>
+                        </template>
+                      </DisabledActionHint>
+                      <button
+                        v-else
+                        type="button"
+                        class="cp-btn cp-btn-sm cp-btn-primary"
+                        :data-testid="`enable-user-btn-${user.id}`"
+                        @click="handleEnableUser(user)"
+                      >
+                        恢复启用
+                      </button>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm cp-btn-warning"
+                        :data-testid="`force-logout-btn-${user.id}`"
+                        @click="handleForceLogout(user)"
+                      >
+                        强制下线
+                      </button>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm"
+                        :data-testid="`reset-pw-btn-${user.id}`"
+                        @click="handleAdminResetPassword(user)"
+                      >
+                        重置密码
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
 
+        <!-- Mobile Cards -->
         <div class="cp-mobile-cards">
           <div v-for="user in filteredUsers" :key="`m:${user.id}`" class="cp-mobile-card">
             <div class="cp-mobile-card-row">
-              <strong>{{ user.display_name || user.username }}</strong>
+              <div class="cp-user-cell">
+                <UserAvatar :name="user.display_name || user.username" :size="36" />
+                <div>
+                  <strong>{{ user.display_name || user.username }}</strong>
+                  <div class="cp-field-help">{{ user.username }} · {{ user.email }}</div>
+                </div>
+              </div>
               <span :class="ROLE_META[user.role].badgeClass">{{ ROLE_META[user.role].label }}</span>
             </div>
-            <div class="cp-field-help">{{ user.username }} · {{ user.email }}</div>
+            <div class="cp-mobile-card-row">
+              <span class="cp-text-muted">状态</span>
+              <span class="cp-badge" :class="user.disabled ? 'cp-badge-danger' : 'cp-badge-success'">
+                {{ user.disabled ? '已禁用' : '正常' }}
+              </span>
+            </div>
+            <div class="cp-mobile-card-row">
+              <span class="cp-text-muted">MFA</span>
+              <span class="cp-num">TOTP {{ user.totp_enabled ? '开' : '关' }} · Passkey {{ user.passkey_count }}</span>
+            </div>
             <div class="cp-row-actions">
               <router-link :to="`/users/${user.id}`" class="cp-btn cp-btn-sm cp-btn-primary">
                 配额与详情
@@ -493,15 +568,24 @@ onMounted(() => {
               <button type="button" class="cp-btn cp-btn-sm" @click="openEditModal(user)">
                 角色/有效期
               </button>
-              <button
+              <DisabledActionHint
                 v-if="!user.disabled"
-                type="button"
-                class="cp-btn cp-btn-sm cp-btn-danger"
+                :id="`m-disable-user-${user.id}`"
                 :disabled="isLastActiveSuperAdmin(user)"
-                @click="requestDisableUser(user)"
+                reason="系统至少需保留一名可登录的超级管理员，不可禁用最后一名超级管理员"
               >
-                禁用
-              </button>
+                <template #default="{ describedBy }">
+                  <button
+                    type="button"
+                    class="cp-btn cp-btn-sm cp-btn-danger"
+                    :disabled="isLastActiveSuperAdmin(user)"
+                    :aria-describedby="describedBy"
+                    @click="requestDisableUser(user)"
+                  >
+                    禁用
+                  </button>
+                </template>
+              </DisabledActionHint>
               <button
                 v-else
                 type="button"
@@ -510,6 +594,12 @@ onMounted(() => {
               >
                 启用
               </button>
+              <button type="button" class="cp-btn cp-btn-sm cp-btn-warning" @click="handleForceLogout(user)">
+                强制下线
+              </button>
+              <button type="button" class="cp-btn cp-btn-sm" @click="handleAdminResetPassword(user)">
+                重置密码
+              </button>
             </div>
           </div>
         </div>
@@ -517,8 +607,8 @@ onMounted(() => {
     </div>
 
     <!-- Create User Modal -->
-    <AccessModal :open="createOpen" title="新建用户" @close="createOpen = false">
-      <form class="cp-form-stack" @submit.prevent="handleCreateUser" data-testid="create-user-form">
+    <AccessModal :open="createOpen" title="新建用户" @close="closeCreateModal">
+      <form class="cp-form-stack" data-testid="create-user-form" @submit.prevent="handleCreateUser">
         <div class="cp-grid-2">
           <div class="cp-field-group">
             <label for="cu-username">用户名 *</label>
@@ -566,7 +656,7 @@ onMounted(() => {
           </p>
         </div>
         <div class="cp-access-actions" style="justify-content: flex-end;">
-          <button type="button" class="cp-btn" @click="createOpen = false">取消</button>
+          <button type="button" class="cp-btn" @click="closeCreateModal">取消</button>
           <button type="submit" class="cp-btn cp-btn-primary" :disabled="!canCreateUser">
             {{ createBusy ? '创建中…' : '确认创建' }}
           </button>
@@ -575,7 +665,7 @@ onMounted(() => {
     </AccessModal>
 
     <!-- Invite User Modal (24h expiry) -->
-    <AccessModal :open="inviteOpen" title="生成 24 小时一次性邀请链接" @close="inviteOpen = false">
+    <AccessModal :open="inviteOpen" title="生成 24 小时一次性邀请链接" @close="closeInviteModal">
       <div v-if="createdInviteResult" class="cp-notice-box cp-notice-success" data-testid="invite-created-result">
         <p style="margin: 0 0 8px;"><strong>✓ 邀请链接已生成（仅展示一次）：</strong></p>
         <pre class="cp-code-box">{{ buildInviteUrl(createdInviteResult.invite_token) }}</pre>
@@ -587,13 +677,13 @@ onMounted(() => {
           >
             复制邀请链接
           </button>
-          <button type="button" class="cp-btn cp-btn-sm cp-btn-primary" @click="inviteOpen = false">
-            完成
+          <button type="button" class="cp-btn cp-btn-sm cp-btn-primary" @click="closeInviteModal">
+            完成并清除
           </button>
         </div>
       </div>
 
-      <form v-else class="cp-form-stack" @submit.prevent="handleCreateInvitation" data-testid="quick-invite-form">
+      <form v-else class="cp-form-stack" data-testid="quick-invite-form" @submit.prevent="handleCreateInvitation">
         <div class="cp-field-group">
           <label for="qi-email">受邀人邮箱 *</label>
           <input id="qi-email" v-model="inviteForm.email" type="email" class="cp-input" required />
@@ -617,7 +707,7 @@ onMounted(() => {
           <input id="qi-exp" v-model="inviteForm.user_expires_at_local" type="datetime-local" class="cp-input" />
         </div>
         <div class="cp-access-actions" style="justify-content: flex-end;">
-          <button type="button" class="cp-btn" @click="inviteOpen = false">取消</button>
+          <button type="button" class="cp-btn" @click="closeInviteModal">取消</button>
           <button type="submit" class="cp-btn cp-btn-primary" :disabled="inviteBusy || !inviteForm.email.includes('@')">
             {{ inviteBusy ? '生成中…' : '生成邀请令牌' }}
           </button>
@@ -680,10 +770,10 @@ onMounted(() => {
     <AccessModal
       :open="resetTokenModalOpen"
       title="已签发 15 分钟一次性密码重置令牌"
-      @close="resetTokenModalOpen = false"
+      @close="closeResetTokenModal"
     >
       <div v-if="issuedResetToken" class="cp-form-stack">
-        <p class="cp-field-help">
+        <p class="cp-field-help cp-num">
           用户：<strong>{{ issuedResetToken.username }}</strong> · 有效期截止：{{ formatUtcDateTime(issuedResetToken.expiresAt) }}
         </p>
         <pre class="cp-code-box">{{ issuedResetToken.token }}</pre>
@@ -691,11 +781,32 @@ onMounted(() => {
           <button type="button" class="cp-btn cp-btn-sm" @click="copyToClipboard(issuedResetToken.token)">
             复制令牌
           </button>
-          <button type="button" class="cp-btn cp-btn-sm cp-btn-primary" @click="resetTokenModalOpen = false">
-            关闭
+          <button type="button" class="cp-btn cp-btn-sm cp-btn-primary" @click="closeResetTokenModal">
+            关闭并清除
           </button>
         </div>
       </div>
     </AccessModal>
   </section>
 </template>
+
+<style scoped>
+.cp-users-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.cp-user-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cp-user-identity {
+  min-width: 0;
+}
+</style>

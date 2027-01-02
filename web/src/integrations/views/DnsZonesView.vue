@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
-import { announceStatus, useAuthStore } from '@/shell/authStore'
+import CpIcon from '@/components/CpIcon.vue'
+import { announceStatus, markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import DnsNavTabs from '../components/DnsNavTabs.vue'
 import IntegrationsModal from '../components/IntegrationsModal.vue'
 import { acquireConfirmationToken, integrationsApi } from '../api'
@@ -16,9 +18,10 @@ const auth = useAuthStore()
 const isAdmin = computed(() => auth.isSuperAdmin.value)
 
 const loading = ref(true)
-const updatedAt = ref<string | null>(null)
+const refreshing = ref(false)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
+let loadSeq = 0
 
 const zones = ref<ApiSchemas['DnsZone'][]>([])
 const providers = ref<ApiSchemas['DnsProvider'][]>([])
@@ -100,29 +103,39 @@ function parseSuffixes(raw: string): string[] {
     .filter(Boolean)
 }
 
-async function loadData() {
-  loading.value = true
+async function loadData(isRefresh = false) {
+  const seq = ++loadSeq
+  if (isRefresh && zones.value.length > 0) {
+    refreshing.value = true
+  } else {
+    loading.value = true
+  }
   localError.value = null
   try {
     const [zRes, pRes] = await Promise.all([
       integrationsApi.listDnsZones({ limit: 100, sort_by: 'zone_name', sort_dir: 'asc' }),
       integrationsApi.listDnsProviders({ limit: 100, sort_by: 'name', sort_dir: 'asc' }),
     ])
+    if (seq !== loadSeq) return
     zones.value = zRes.items
     providers.value = pRes.items
     if (isAdmin.value) {
       try {
         const uRes = await integrationsApi.listUsers({ limit: 100 })
-        users.value = uRes.items
+        if (seq === loadSeq) users.value = uRes.items
       } catch {
         // Ignore if user directory unavailable
       }
     }
-    updatedAt.value = new Date().toISOString()
+    markDataFresh()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -192,6 +205,7 @@ async function handleSaveZone() {
       zones.value = [...zones.value, created]
       notice.value = `已新增授权域名「${created.zone_name}」。`
     }
+    markDataFresh()
     announceStatus(notice.value, 'polite')
     zoneModalOpen.value = false
   } catch (err) {
@@ -319,34 +333,40 @@ async function handleRevokeGrant(g: ApiSchemas['DnsZoneGrant']) {
   }
 }
 
+function clearFilters() {
+  providerFilter.value = ''
+  searchQuery.value = ''
+}
+
 onMounted(() => {
-  void loadData()
+  void loadData(false)
 })
 </script>
 
 <template>
-  <section class="cp-int-page" data-testid="dns-zones-view">
-    <header class="cp-int-header">
-      <div class="cp-int-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="区域列表更新" />
-        <h1>授权域名与子域分配</h1>
-        <p class="cp-int-subtitle">
-          {{
-            isAdmin
-              ? '管理各 DNS 服务商下的授权根域，并按用户分配允许的子域后缀、记录数量上限与允许操作。'
-              : '查看本人已获授权的可用域名、允许子域后缀与记录配额上限。'
-          }}
-        </p>
-      </div>
-      <div class="cp-int-actions">
+  <section class="cp-page" data-testid="dns-zones-view">
+    <PageHeader
+      title="授权域名与配额"
+      :count="filteredZones.length"
+      :count-label="`共 ${filteredZones.length} 个授权域名`"
+      :subtitle="
+        isAdmin
+          ? '管理各 DNS 服务商下的授权根域，并按用户分配允许的子域后缀、记录数量上限与允许操作。'
+          : '查看本人已获授权的可用域名、允许子域后缀与记录配额上限。'
+      "
+      show-bell-link
+    >
+      <template #actions>
         <button
           type="button"
           class="cp-btn"
           data-testid="refresh-dns-zones-btn"
-          :disabled="loading"
-          @click="loadData"
+          :disabled="loading || refreshing"
+          :aria-busy="refreshing"
+          @click="loadData(true)"
         >
-          ↻ 刷新
+          <CpIcon name="refresh" :size="16" />
+          <span>{{ refreshing ? '刷新中…' : '刷新' }}</span>
         </button>
         <DisabledActionHint
           id="create-dns-zone-hint"
@@ -357,23 +377,26 @@ onMounted(() => {
           <template #default="{ describedBy, title, disabled }">
             <button
               type="button"
-              class="cp-btn cp-btn-primary"
+              class="cp-btn cp-btn-hero cp-btn-primary"
               data-testid="open-create-dns-zone-btn"
               :disabled="disabled"
               :aria-describedby="describedBy"
               :title="title"
               @click="openCreateZoneModal"
             >
-              + 授权新域名
+              <CpIcon name="plus" :size="18" />
+              <span>授权新域名</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
 
-    <DnsNavTabs />
+      <template #below>
+        <DnsNavTabs />
+      </template>
+    </PageHeader>
 
-    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadData" />
+    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadData(true)" />
 
     <div v-if="notice" class="cp-notice-box cp-notice-success" role="status" aria-live="polite" data-testid="dns-zones-notice">
       {{ notice }}
@@ -412,95 +435,117 @@ onMounted(() => {
           class="cp-btn"
           data-testid="goto-dns-providers-link"
         >
-          管理 DNS 服务商与密钥 →
+          <span>管理 DNS 服务商与密钥</span>
+          <CpIcon name="arrow-up-right" :size="16" />
         </RouterLink>
       </div>
     </div>
 
-    <div v-if="loading" class="cp-card" aria-busy="true" data-testid="dns-zones-loading">
-      <div class="cp-skeleton-line" style="width: 50%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 90%; margin-bottom: 8px" />
-      <div class="cp-skeleton-line" style="width: 70%" />
+    <div v-if="loading" class="cp-table-card" style="padding: 20px" aria-busy="true" data-testid="dns-zones-loading">
+      <div class="cp-skeleton-line" style="width: 48%; margin-bottom: 12px" />
+      <div class="cp-skeleton-row" style="margin-bottom: 10px" />
+      <div class="cp-skeleton-row" />
     </div>
 
-    <div v-else-if="filteredZones.length === 0" class="cp-card cp-empty-state" data-testid="dns-zones-empty">
-      <p>{{ isAdmin ? '暂未发现或配置授权域名。' : '当前账号暂未获得任何授权域名，请联系管理员分配区域权限。' }}</p>
-      <button v-if="isAdmin" type="button" class="cp-btn cp-btn-primary" @click="openCreateZoneModal">
-        立即授权域名
-      </button>
-    </div>
+    <EmptyState
+      v-else-if="filteredZones.length === 0"
+      icon="globe"
+      :title="providerFilter || searchQuery ? '没有匹配的授权域名' : isAdmin ? '暂未配置授权域名' : '当前账号暂未获得授权域名'"
+      :description="
+        providerFilter || searchQuery
+          ? '请尝试调整服务商筛选或搜索关键词。'
+          : isAdmin
+            ? '先关联已启用的 DNS 服务商并配置根域名及子域配额。'
+            : '请联系超级管理员为您分配可用域名区域与记录数配额。'
+      "
+      data-testid="dns-zones-empty"
+    >
+      <template #actions>
+        <button v-if="providerFilter || searchQuery" type="button" class="cp-btn" @click="clearFilters">
+          清除筛选
+        </button>
+        <button v-if="isAdmin" type="button" class="cp-btn cp-btn-primary" @click="openCreateZoneModal">
+          立即授权域名
+        </button>
+      </template>
+    </EmptyState>
 
     <template v-else>
-      <div class="cp-card cp-table-wrap">
-        <table class="cp-table" aria-label="授权域名列表">
-          <thead>
-            <tr>
-              <th>根域名 (Zone)</th>
-              <th>所属 DNS 服务商</th>
-              <th>允许子域后缀</th>
-              <th>最大记录上限</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="z in filteredZones" :key="z.id" :data-testid="`dns-zone-row-${z.id}`">
-              <td>
-                <strong>{{ z.zone_name }}</strong>
-                <div class="cp-field-help">ID: <code>{{ z.id }}</code></div>
-              </td>
-              <td>{{ providerLabel(z.provider_id) }}</td>
-              <td>
-                <div v-if="z.allowed_suffixes.length > 0" class="cp-chip-list">
-                  <span v-for="s in z.allowed_suffixes" :key="s" class="cp-badge">{{ s }}</span>
-                </div>
-                <span v-else class="cp-field-help">默认根域下任意合法标签</span>
-              </td>
-              <td>{{ z.max_records !== null ? `${z.max_records} 条` : '不限' }}</td>
-              <td>
-                <span :class="z.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
-                  {{ z.enabled ? '✓ 可用' : '已禁用' }}
-                </span>
-              </td>
-              <td>
-                <div class="cp-row-actions">
-                  <RouterLink
-                    :to="{ path: '/dns/bindings', query: { zone_id: z.id } }"
-                    class="cp-btn cp-btn-sm"
-                  >
-                    查看绑定
-                  </RouterLink>
-                  <template v-if="isAdmin">
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-primary"
-                      :data-testid="`manage-zone-grants-${z.id}`"
-                      @click="openGrantsModal(z)"
-                    >
-                      按用户授权
-                    </button>
-                    <button
-                      type="button"
+      <div class="cp-table-card">
+        <div class="cp-table-wrap">
+          <table class="cp-table" aria-label="授权域名列表">
+            <thead>
+              <tr>
+                <th>根域名 (Zone)</th>
+                <th>所属 DNS 服务商</th>
+                <th>允许子域后缀</th>
+                <th style="text-align: right">最大记录上限</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="z in filteredZones" :key="z.id" :data-testid="`dns-zone-row-${z.id}`">
+                <td>
+                  <strong>{{ z.zone_name }}</strong>
+                  <div class="cp-field-help">ID: <code>{{ z.id }}</code></div>
+                </td>
+                <td>{{ providerLabel(z.provider_id) }}</td>
+                <td>
+                  <div v-if="z.allowed_suffixes.length > 0" class="cp-chip-list">
+                    <span v-for="s in z.allowed_suffixes" :key="s" class="cp-badge">{{ s }}</span>
+                  </div>
+                  <span v-else class="cp-field-help">默认根域下任意合法标签</span>
+                </td>
+                <td style="text-align: right" class="cp-num">
+                  {{ z.max_records !== null ? `${z.max_records} 条` : '不限' }}
+                </td>
+                <td>
+                  <span :class="z.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
+                    <span class="cp-status-dot" :class="z.enabled ? 'cp-status-dot--success' : 'cp-status-dot--neutral'" />
+                    {{ z.enabled ? '可用' : '已禁用' }}
+                  </span>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <RouterLink
+                      :to="{ path: '/dns/bindings', query: { zone_id: z.id } }"
                       class="cp-btn cp-btn-sm"
-                      :data-testid="`edit-dns-zone-${z.id}`"
-                      @click="openEditZoneModal(z)"
                     >
-                      编辑
-                    </button>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-danger"
-                      :data-testid="`delete-dns-zone-${z.id}`"
-                      @click="deleteZoneTarget = z"
-                    >
-                      移除
-                    </button>
-                  </template>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                      查看绑定
+                    </RouterLink>
+                    <template v-if="isAdmin">
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm cp-btn-primary"
+                        :data-testid="`manage-zone-grants-${z.id}`"
+                        @click="openGrantsModal(z)"
+                      >
+                        按用户授权
+                      </button>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm"
+                        :data-testid="`edit-dns-zone-${z.id}`"
+                        @click="openEditZoneModal(z)"
+                      >
+                        编辑
+                      </button>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm cp-btn-danger"
+                        :data-testid="`delete-dns-zone-${z.id}`"
+                        @click="deleteZoneTarget = z"
+                      >
+                        移除
+                      </button>
+                    </template>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="cp-mobile-cards" aria-label="授权域名卡片列表">
@@ -512,25 +557,36 @@ onMounted(() => {
             </span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>服务商</span>
+            <span class="cp-text-muted">服务商</span>
             <span>{{ providerLabel(z.provider_id) }}</span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>记录上限</span>
-            <span>{{ z.max_records !== null ? `${z.max_records} 条` : '不限' }}</span>
+            <span class="cp-text-muted">允许后缀</span>
+            <span>{{ z.allowed_suffixes.length > 0 ? z.allowed_suffixes.join(', ') : '不限' }}</span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span class="cp-text-muted">记录上限</span>
+            <span class="cp-num">{{ z.max_records !== null ? `${z.max_records} 条` : '不限' }}</span>
           </div>
           <div class="cp-row-actions">
             <RouterLink :to="{ path: '/dns/bindings', query: { zone_id: z.id } }" class="cp-btn cp-btn-sm">
               查看绑定
             </RouterLink>
-            <button
-              v-if="isAdmin"
-              type="button"
-              class="cp-btn cp-btn-sm cp-btn-primary"
-              @click="openGrantsModal(z)"
-            >
-              按用户授权
-            </button>
+            <template v-if="isAdmin">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm cp-btn-primary"
+                @click="openGrantsModal(z)"
+              >
+                按用户授权
+              </button>
+              <button type="button" class="cp-btn cp-btn-sm" @click="openEditZoneModal(z)">
+                编辑
+              </button>
+              <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" @click="deleteZoneTarget = z">
+                移除
+              </button>
+            </template>
           </div>
         </article>
       </div>
@@ -628,40 +684,42 @@ onMounted(() => {
         该域名暂未分配给任何特定用户。
       </div>
 
-      <div v-else class="cp-table-wrap">
-        <table class="cp-table" aria-label="已有用户域名授权">
-          <thead>
-            <tr>
-              <th>用户</th>
-              <th>允许后缀</th>
-              <th>记录上限</th>
-              <th>允许操作</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="g in grants" :key="g.user_id" :data-testid="`zone-grant-row-${g.user_id}`">
-              <td>{{ userLabel(g.user_id) }}</td>
-              <td>{{ g.allowed_suffixes.length > 0 ? g.allowed_suffixes.join(', ') : '全部允许后缀' }}</td>
-              <td>{{ g.max_records }} 条</td>
-              <td>{{ g.allowed_operations.join(', ') }}</td>
-              <td>
-                <div class="cp-row-actions">
-                  <button type="button" class="cp-btn cp-btn-sm" @click="editExistingGrant(g)">编辑</button>
-                  <button
-                    type="button"
-                    class="cp-btn cp-btn-sm cp-btn-danger"
-                    :disabled="grantsBusy"
-                    :data-testid="`revoke-zone-grant-${g.user_id}`"
-                    @click="handleRevokeGrant(g)"
-                  >
-                    撤销
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div v-else class="cp-table-card">
+        <div class="cp-table-wrap">
+          <table class="cp-table" aria-label="已有用户域名授权">
+            <thead>
+              <tr>
+                <th>用户</th>
+                <th>允许后缀</th>
+                <th style="text-align: right">记录上限</th>
+                <th>允许操作</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="g in grants" :key="g.user_id" :data-testid="`zone-grant-row-${g.user_id}`">
+                <td>{{ userLabel(g.user_id) }}</td>
+                <td>{{ g.allowed_suffixes.length > 0 ? g.allowed_suffixes.join(', ') : '全部允许后缀' }}</td>
+                <td style="text-align: right" class="cp-num">{{ g.max_records }} 条</td>
+                <td>{{ g.allowed_operations.join(', ') }}</td>
+                <td>
+                  <div class="cp-row-actions">
+                    <button type="button" class="cp-btn cp-btn-sm" @click="editExistingGrant(g)">编辑</button>
+                    <button
+                      type="button"
+                      class="cp-btn cp-btn-sm cp-btn-danger"
+                      :disabled="grantsBusy"
+                      :data-testid="`revoke-zone-grant-${g.user_id}`"
+                      @click="handleRevokeGrant(g)"
+                    >
+                      撤销
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <form class="cp-form-stack" style="border-top: 1px solid var(--cp-border); padding-top: 12px" @submit.prevent="handleSaveGrant">

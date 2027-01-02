@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import ComputeModal from '../components/ComputeModal.vue'
+import { getInstanceRegionLabel } from '../components/instanceCard'
 import { acquireComputeConfirmationToken, computeApi } from '../api'
 import '../compute.css'
 
@@ -44,6 +47,8 @@ const dangerOpen = ref(false)
 const dangerAction = ref<'detach' | 'delete'>('detach')
 const dangerTargetDisk = ref<ApiSchemas['DiskItem'] | null>(null)
 const dangerBusy = ref(false)
+
+const currentPageNumber = computed(() => cursorHistory.value.length + 1)
 
 const orphanDisks = computed(() =>
   disks.value.filter((d) => !d.is_system_disk && !d.attached_instance_id),
@@ -177,24 +182,30 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="cp-compute-page" data-testid="disks-view">
-    <header class="cp-compute-header">
-      <div class="cp-compute-title-group">
-        <h1>关联磁盘管理</h1>
-        <p class="cp-compute-subtitle">
-          区分系统盘与附加数据盘；支持挂载到同可用区授权实例、卸载与删除孤立磁盘（删除需 5 分钟重认证与确认凭证）。
-        </p>
-      </div>
-      <div class="cp-compute-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="磁盘清单" />
-        <button type="button" class="cp-btn cp-btn-sm" :disabled="refreshing" @click="loadAll(currentCursor, true)">
-          {{ refreshing ? '刷新中…' : '↻ 刷新' }}
+  <div class="cp-page cp-compute-page" data-testid="disks-view">
+    <PageHeader
+      title="关联磁盘管理"
+      :count="pagination.total_count ?? disks.length"
+      subtitle="区分系统盘与附加数据盘；支持挂载到同可用区授权实例、卸载与删除孤立磁盘（删除需重认证与确认凭证）。"
+      show-bell-link
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn cp-btn-icon"
+          :disabled="refreshing"
+          aria-label="刷新磁盘清单"
+          @click="loadAll(currentCursor, true)"
+        >
+          <CpIcon name="refresh" :size="18" />
         </button>
-        <RouterLink to="/instances/create" class="cp-btn cp-btn-sm">
-          通过创建实例配置系统盘 →
+
+        <RouterLink to="/instances/create" class="cp-btn">
+          <span>创建实例配置系统盘</span>
+          <CpIcon name="arrow-up-right" :size="15" />
         </RouterLink>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" :allow-retry="Boolean(localError?.retryable)" @retry="loadAll(currentCursor, true)" @dismiss="localError = null" />
 
@@ -211,12 +222,28 @@ onMounted(() => {
       <strong>孤立未挂载磁盘费用提醒：</strong> 当前有 <strong>{{ orphanDisks.length }}</strong> 块附加磁盘处于未挂载状态，AWS Lightsail 会继续按容量（GB/月）收取存储费；如需释放费用请核对数据后删除。
     </div>
 
-    <section class="cp-card" aria-label="磁盘列表">
-      <div v-if="loading" class="cp-loading-box" role="status">正在加载磁盘列表…</div>
-      <div v-else-if="disks.length === 0" class="cp-empty-state" data-testid="disks-empty">
-        暂无关联磁盘记录。
+    <div v-if="loading" class="cp-table-card" style="padding: 20px;" role="status" aria-label="正在加载磁盘清单">
+      <div class="cp-form-stack">
+        <div v-for="n in 4" :key="n" class="cp-skeleton-row" />
       </div>
-      <template v-else>
+    </div>
+
+    <EmptyState
+      v-else-if="disks.length === 0"
+      icon="disk"
+      title="暂无关联磁盘记录"
+      description="创建实例将自动配置系统盘；附加数据盘可在实例详情或此处查看挂载状态。"
+      data-testid="disks-empty"
+    >
+      <template #actions>
+        <RouterLink to="/instances" class="cp-btn cp-btn-primary">
+          查看服务器列表
+        </RouterLink>
+      </template>
+    </EmptyState>
+
+    <template v-else>
+      <section class="cp-table-card" aria-label="磁盘列表">
         <div class="cp-table-wrap">
           <table class="cp-table" data-testid="disks-table">
             <thead>
@@ -224,28 +251,38 @@ onMounted(() => {
                 <th>磁盘名称</th>
                 <th>类型 / 区域</th>
                 <th>容量 / 状态</th>
-                <th>挂载实例 / 孤立提示</th>
+                <th>关联实例与孤立状态</th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="d in disks" :key="d.id" :data-testid="`disk-row-${d.id}`">
                 <td>
-                  <strong>{{ d.name }}</strong>
+                  <div class="cp-row-actions">
+                    <CpIcon name="disk" :size="16" style="color: var(--cp-primary);" />
+                    <strong>{{ d.name }}</strong>
+                  </div>
                   <div class="cp-field-help"><code>{{ d.id }}</code></div>
                 </td>
                 <td>
                   <span :class="d.is_system_disk ? 'cp-badge cp-badge-primary' : 'cp-badge'">
                     {{ d.is_system_disk ? '系统盘' : '附加数据盘' }}
                   </span>
-                  <div class="cp-field-help">{{ d.region }}</div>
+                  <div class="cp-field-help" style="margin-top: 4px;">
+                    {{ getInstanceRegionLabel(d.region) }} · {{ d.region }}
+                  </div>
                 </td>
-                <td>
-                  <div>{{ d.size_gb }} GB</div>
+                <td class="cp-num">
+                  <div><strong>{{ d.size_gb }} GB</strong></div>
                   <div class="cp-field-help">{{ d.state }}</div>
                 </td>
                 <td>
-                  <div>{{ instanceLabel(d.attached_instance_id) }}</div>
+                  <div>
+                    <RouterLink v-if="d.attached_instance_id" :to="`/instances/${d.attached_instance_id}`">
+                      {{ instanceLabel(d.attached_instance_id) }}
+                    </RouterLink>
+                    <span v-else>{{ instanceLabel(d.attached_instance_id) }}</span>
+                  </div>
                   <span
                     v-if="!d.is_system_disk && !d.attached_instance_id"
                     class="cp-badge cp-badge-warning"
@@ -303,15 +340,15 @@ onMounted(() => {
           </table>
         </div>
 
-        <div class="cp-mobile-cards">
+        <div class="cp-mobile-cards" style="padding: 12px;">
           <article v-for="d in disks" :key="d.id" class="cp-mobile-card">
             <div class="cp-mobile-card-row">
-              <strong>{{ d.name }} ({{ d.size_gb }} GB)</strong>
+              <strong>{{ d.name }} (<span class="cp-num">{{ d.size_gb }} GB</span>)</strong>
               <span :class="d.is_system_disk ? 'cp-badge cp-badge-primary' : 'cp-badge'">
                 {{ d.is_system_disk ? '系统盘' : '附加盘' }}
               </span>
             </div>
-            <div class="cp-field-help">{{ d.region }} · {{ instanceLabel(d.attached_instance_id) }}</div>
+            <div class="cp-field-help">{{ getInstanceRegionLabel(d.region) }} · {{ instanceLabel(d.attached_instance_id) }}</div>
             <div v-if="!d.is_system_disk" class="cp-row-actions">
               <button v-if="!d.attached_instance_id" type="button" class="cp-btn cp-btn-sm cp-btn-primary" :disabled="isReadonly" @click="openAttachModal(d)">挂载</button>
               <button v-if="d.attached_instance_id" type="button" class="cp-btn cp-btn-sm cp-btn-warning" :disabled="isReadonly" @click="promptDetach(d)">卸载</button>
@@ -319,16 +356,21 @@ onMounted(() => {
             </div>
           </article>
         </div>
+      </section>
 
-        <div class="cp-pagination-bar">
-          <span class="cp-field-help">当前 {{ disks.length }} 块磁盘</span>
-          <div class="cp-row-actions">
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="cursorHistory.length === 0" @click="goPrevPage">上一页</button>
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="!pagination.has_more" @click="goNextPage">下一页</button>
-          </div>
+      <footer class="cp-pagination">
+        <span class="cp-field-help cp-num">当前 {{ disks.length }} 块磁盘</span>
+        <div class="cp-pagination-pages">
+          <button type="button" class="cp-pagination-btn" :disabled="cursorHistory.length === 0" aria-label="上一页" @click="goPrevPage">
+            <CpIcon name="chevron-left" :size="16" />
+          </button>
+          <span class="cp-pagination-btn is-active" aria-current="page">{{ currentPageNumber }}</span>
+          <button type="button" class="cp-pagination-btn" :disabled="!pagination.has_more" aria-label="下一页" @click="goNextPage">
+            <CpIcon name="chevron-right" :size="16" />
+          </button>
         </div>
-      </template>
-    </section>
+      </footer>
+    </template>
 
     <!-- Attach Disk Modal -->
     <ComputeModal :open="attachOpen" :title="`挂载磁盘：${attachTargetDisk?.name || ''}`" @close="attachOpen = false">
@@ -376,4 +418,3 @@ onMounted(() => {
     />
   </div>
 </template>
-

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import ComputeModal from '../components/ComputeModal.vue'
+import { getInstanceRegionLabel } from '../components/instanceCard'
 import { computeApi } from '../api'
 import { formatMoney, formatUtcDateTime, snapshotStateMeta } from '../helpers'
 import '../compute.css'
@@ -80,6 +83,8 @@ const deleteKind = ref<'snapshot' | 'policy'>('snapshot')
 const deleteSnapTarget = ref<ApiSchemas['SnapshotItem'] | null>(null)
 const deletePolicyTarget = ref<ApiSchemas['SnapshotPolicy'] | null>(null)
 const deleteBusy = ref(false)
+
+const currentPageNumber = computed(() => snapCursorHistory.value.length + 1)
 
 function instanceLabel(id: string | null | undefined): string {
   if (!id) return '—'
@@ -284,19 +289,29 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="cp-compute-page" data-testid="snapshots-view">
-    <header class="cp-compute-header">
-      <div class="cp-compute-title-group">
-        <h1>快照与定时策略</h1>
-        <p class="cp-compute-subtitle">
-          管理手动快照与定时自动快照策略（按保留数量与天数自动清理）；支持同归属人恢复到新实例。
-        </p>
-      </div>
-      <div class="cp-compute-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="快照数据" />
-        <button type="button" class="cp-btn cp-btn-sm" :disabled="refreshing" @click="loadAll(snapCursor, true)">
-          {{ refreshing ? '刷新中…' : '↻ 刷新' }}
+  <div class="cp-page cp-compute-page" data-testid="snapshots-view">
+    <PageHeader
+      title="快照与定时策略"
+      :count="snapPagination.total_count ?? snapshots.length"
+      subtitle="管理手动快照与定时自动快照策略（按保留数量与天数自动清理）；支持同归属人恢复到新实例。"
+      show-bell-link
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn cp-btn-icon"
+          :disabled="refreshing"
+          aria-label="刷新快照列表"
+          @click="loadAll(snapCursor, true)"
+        >
+          <CpIcon name="refresh" :size="18" />
         </button>
+
+        <RouterLink to="/automation/snapshot-policies" class="cp-btn">
+          <span>自动化策略页</span>
+          <CpIcon name="arrow-up-right" :size="15" />
+        </RouterLink>
+
         <DisabledActionHint
           id="snap-write-hint"
           :disabled="!canWrite"
@@ -306,27 +321,29 @@ onMounted(() => {
             <div class="cp-row-actions" :aria-describedby="describedBy">
               <button
                 type="button"
-                class="cp-btn cp-btn-sm"
+                class="cp-btn"
                 :disabled="disabled"
                 data-testid="create-policy-btn"
                 @click="openCreatePolicy"
               >
-                ＋ 新建定时策略
+                <CpIcon name="clock" :size="16" />
+                <span>新建定时策略</span>
               </button>
               <button
                 type="button"
-                class="cp-btn cp-btn-primary"
+                class="cp-btn cp-btn-primary cp-btn-hero"
                 :disabled="disabled"
                 data-testid="create-snapshot-btn"
                 @click="createSnapOpen = true"
               >
-                ＋ 创建手动快照
+                <CpIcon name="plus" :size="18" />
+                <span>创建手动快照</span>
               </button>
             </div>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" :allow-retry="Boolean(localError?.retryable)" @retry="loadAll(snapCursor, true)" @dismiss="localError = null" />
 
@@ -338,11 +355,13 @@ onMounted(() => {
       <strong>费用与安全提示：</strong> 实例快照按容量独立产生云端存储月费；快照仅允许同一归属人恢复到新实例，禁止跨用户恢复。
     </div>
 
-    <nav class="cp-tabs" aria-label="快照视图切换">
+    <nav class="cp-tabs-underline" role="tablist" aria-label="快照视图切换">
       <button
         type="button"
-        class="cp-tab-btn"
-        :class="{ active: activeTab === 'snapshots' }"
+        role="tab"
+        class="cp-tab-underline"
+        :class="{ 'is-active': activeTab === 'snapshots' }"
+        :aria-selected="activeTab === 'snapshots'"
         data-testid="tab-snapshots"
         @click="activeTab = 'snapshots'"
       >
@@ -350,8 +369,10 @@ onMounted(() => {
       </button>
       <button
         type="button"
-        class="cp-tab-btn"
-        :class="{ active: activeTab === 'policies' }"
+        role="tab"
+        class="cp-tab-underline"
+        :class="{ 'is-active': activeTab === 'policies' }"
+        :aria-selected="activeTab === 'policies'"
         data-testid="tab-snapshot-policies"
         @click="activeTab = 'policies'"
       >
@@ -360,62 +381,169 @@ onMounted(() => {
     </nav>
 
     <!-- Tab 1: Snapshots -->
-    <section v-if="activeTab === 'snapshots'" class="cp-card" aria-label="快照列表">
-      <div v-if="loading" class="cp-loading-box" role="status">正在加载快照列表…</div>
-      <div v-else-if="snapshots.length === 0" class="cp-empty-state" data-testid="snapshots-empty">
-        暂无快照记录。
+    <template v-if="activeTab === 'snapshots'">
+      <div v-if="loading" class="cp-table-card" style="padding: 20px;" role="status" aria-label="正在加载快照">
+        <div class="cp-form-stack">
+          <div v-for="n in 4" :key="n" class="cp-skeleton-row" />
+        </div>
       </div>
+
+      <EmptyState
+        v-else-if="snapshots.length === 0"
+        icon="snapshot"
+        title="暂无快照记录"
+        description="您可以手动创建实例快照，或配置定时快照保留策略。"
+        data-testid="snapshots-empty"
+      >
+        <template #actions>
+          <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="createSnapOpen = true">
+            ＋ 创建手动快照
+          </button>
+        </template>
+      </EmptyState>
+
       <template v-else>
+        <section class="cp-table-card" aria-label="快照列表">
+          <div class="cp-table-wrap">
+            <table class="cp-table" data-testid="snapshots-table">
+              <thead>
+                <tr>
+                  <th>快照名称</th>
+                  <th>源实例 / 区域</th>
+                  <th>容量 / 预估月费</th>
+                  <th>状态</th>
+                  <th>创建时间</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="s in snapshots" :key="s.id" :data-testid="`snapshot-row-${s.id}`">
+                  <td>
+                    <div class="cp-row-actions">
+                      <CpIcon name="snapshot" :size="16" style="color: var(--cp-primary);" />
+                      <strong>{{ s.name }}</strong>
+                    </div>
+                    <div class="cp-field-help"><code>{{ s.id }}</code></div>
+                  </td>
+                  <td>
+                    <div>{{ instanceLabel(s.source_instance_id) }}</div>
+                    <div class="cp-field-help">{{ getInstanceRegionLabel(s.region) }} · {{ s.region }}</div>
+                  </td>
+                  <td class="cp-num">
+                    <div>{{ s.size_gb }} GB</div>
+                    <div class="cp-field-help">预估月费：{{ formatMoney(s.estimated_monthly_cost) }}</div>
+                  </td>
+                  <td>
+                    <span :class="snapshotStateMeta(s.state).badgeClass">
+                      {{ snapshotStateMeta(s.state).label }}
+                    </span>
+                  </td>
+                  <td class="cp-num">{{ formatUtcDateTime(s.created_at) }}</td>
+                  <td>
+                    <div class="cp-row-actions">
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm cp-btn-primary"
+                        :disabled="isReadonly || s.state !== 'available'"
+                        :data-testid="`restore-snapshot-${s.id}`"
+                        @click="openRestoreModal(s)"
+                      >
+                        恢复到新实例
+                      </button>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm cp-btn-danger"
+                        :disabled="isReadonly"
+                        :data-testid="`delete-snapshot-${s.id}`"
+                        @click="promptDeleteSnapshot(s)"
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="cp-mobile-cards" style="padding: 12px;">
+            <article v-for="s in snapshots" :key="s.id" class="cp-mobile-card">
+              <div class="cp-mobile-card-row">
+                <strong>{{ s.name }}</strong>
+                <span :class="snapshotStateMeta(s.state).badgeClass">{{ snapshotStateMeta(s.state).label }}</span>
+              </div>
+              <div class="cp-field-help cp-num">{{ s.size_gb }} GB · {{ getInstanceRegionLabel(s.region) }} · {{ formatMoney(s.estimated_monthly_cost) }}/月</div>
+              <div class="cp-row-actions">
+                <button type="button" class="cp-btn cp-btn-sm cp-btn-primary" :disabled="isReadonly || s.state !== 'available'" @click="openRestoreModal(s)">
+                  恢复到新实例
+                </button>
+                <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="isReadonly" @click="promptDeleteSnapshot(s)">删除</button>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <footer class="cp-pagination">
+          <span class="cp-field-help cp-num">当前 {{ snapshots.length }} 条快照</span>
+          <div class="cp-pagination-pages">
+            <button type="button" class="cp-pagination-btn" :disabled="snapCursorHistory.length === 0" aria-label="上一页" @click="goPrevPage">
+              <CpIcon name="chevron-left" :size="16" />
+            </button>
+            <span class="cp-pagination-btn is-active" aria-current="page">{{ currentPageNumber }}</span>
+            <button type="button" class="cp-pagination-btn" :disabled="!snapPagination.has_more" aria-label="下一页" @click="goNextPage">
+              <CpIcon name="chevron-right" :size="16" />
+            </button>
+          </div>
+        </footer>
+      </template>
+    </template>
+
+    <!-- Tab 2: Snapshot Policies -->
+    <template v-else>
+      <EmptyState
+        v-if="policies.length === 0"
+        icon="clock"
+        title="暂无定时快照保留策略"
+        description="为实例配置周期性自动快照与保留策略，到期自动清理。"
+        data-testid="policies-empty"
+      >
+        <template #actions>
+          <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="openCreatePolicy">
+            ＋ 新建定时策略
+          </button>
+        </template>
+      </EmptyState>
+
+      <section v-else class="cp-table-card" aria-label="定时快照策略列表">
         <div class="cp-table-wrap">
-          <table class="cp-table" data-testid="snapshots-table">
+          <table class="cp-table" data-testid="snapshot-policies-table">
             <thead>
               <tr>
-                <th>快照名称</th>
-                <th>源实例 / 区域</th>
-                <th>容量 / 预估月费</th>
+                <th>目标实例</th>
+                <th>Cron 表达式</th>
+                <th>时区</th>
+                <th>保留策略</th>
                 <th>状态</th>
-                <th>创建时间</th>
                 <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="s in snapshots" :key="s.id" :data-testid="`snapshot-row-${s.id}`">
+              <tr v-for="p in policies" :key="p.id" :data-testid="`policy-row-${p.id}`">
+                <td>{{ instanceLabel(p.instance_id) }}</td>
+                <td><code>{{ p.cron_expr }}</code></td>
+                <td>{{ p.timezone }}</td>
+                <td class="cp-num">保留最近 {{ p.retain_count }} 份 / {{ p.retain_days }} 天</td>
                 <td>
-                  <strong>{{ s.name }}</strong>
-                  <div class="cp-field-help"><code>{{ s.id }}</code></div>
-                </td>
-                <td>
-                  <div>{{ instanceLabel(s.source_instance_id) }}</div>
-                  <div class="cp-field-help">{{ s.region }}</div>
-                </td>
-                <td>
-                  <div>{{ s.size_gb }} GB</div>
-                  <div class="cp-field-help">预估月费：{{ formatMoney(s.estimated_monthly_cost) }}</div>
-                </td>
-                <td>
-                  <span :class="snapshotStateMeta(s.state).badgeClass">
-                    {{ snapshotStateMeta(s.state).label }}
+                  <span :class="p.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
+                    {{ p.enabled ? '已启用' : '已暂停' }}
                   </span>
                 </td>
-                <td>{{ formatUtcDateTime(s.created_at) }}</td>
                 <td>
                   <div class="cp-row-actions">
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-primary"
-                      :disabled="isReadonly || s.state !== 'available'"
-                      :data-testid="`restore-snapshot-${s.id}`"
-                      @click="openRestoreModal(s)"
-                    >
-                      恢复到新实例
+                    <button type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly" :data-testid="`edit-policy-${p.id}`" @click="openEditPolicy(p)">
+                      编辑
                     </button>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-danger"
-                      :disabled="isReadonly"
-                      :data-testid="`delete-snapshot-${s.id}`"
-                      @click="promptDeleteSnapshot(s)"
-                    >
+                    <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="isReadonly" :data-testid="`delete-policy-${p.id}`" @click="promptDeletePolicy(p)">
                       删除
                     </button>
                   </div>
@@ -425,75 +553,21 @@ onMounted(() => {
           </table>
         </div>
 
-        <div class="cp-mobile-cards">
-          <article v-for="s in snapshots" :key="s.id" class="cp-mobile-card">
+        <div class="cp-mobile-cards" style="padding: 12px;">
+          <article v-for="p in policies" :key="p.id" class="cp-mobile-card">
             <div class="cp-mobile-card-row">
-              <strong>{{ s.name }}</strong>
-              <span :class="snapshotStateMeta(s.state).badgeClass">{{ snapshotStateMeta(s.state).label }}</span>
+              <strong>{{ instanceLabel(p.instance_id) }}</strong>
+              <span :class="p.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">{{ p.enabled ? '已启用' : '已暂停' }}</span>
             </div>
-            <div class="cp-field-help">{{ s.size_gb }} GB · {{ s.region }} · {{ formatMoney(s.estimated_monthly_cost) }}/月</div>
+            <div class="cp-field-help">Cron: <code>{{ p.cron_expr }}</code> ({{ p.timezone }}) · 保留 {{ p.retain_count }} 份 / {{ p.retain_days }} 天</div>
             <div class="cp-row-actions">
-              <button type="button" class="cp-btn cp-btn-sm cp-btn-primary" :disabled="isReadonly || s.state !== 'available'" @click="openRestoreModal(s)">
-                恢复到新实例
-              </button>
-              <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="isReadonly" @click="promptDeleteSnapshot(s)">删除</button>
+              <button type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly" @click="openEditPolicy(p)">编辑</button>
+              <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="isReadonly" @click="promptDeletePolicy(p)">删除</button>
             </div>
           </article>
         </div>
-
-        <div class="cp-pagination-bar">
-          <span class="cp-field-help">当前 {{ snapshots.length }} 条快照</span>
-          <div class="cp-row-actions">
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="snapCursorHistory.length === 0" @click="goPrevPage">上一页</button>
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="!snapPagination.has_more" @click="goNextPage">下一页</button>
-          </div>
-        </div>
-      </template>
-    </section>
-
-    <!-- Tab 2: Snapshot Policies -->
-    <section v-else class="cp-card" aria-label="定时快照策略列表">
-      <div v-if="policies.length === 0" class="cp-empty-state" data-testid="policies-empty">
-        暂无定时快照保留策略。
-      </div>
-      <div v-else class="cp-table-wrap">
-        <table class="cp-table" data-testid="snapshot-policies-table">
-          <thead>
-            <tr>
-              <th>目标实例</th>
-              <th>Cron 表达式</th>
-              <th>时区</th>
-              <th>保留策略</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="p in policies" :key="p.id" :data-testid="`policy-row-${p.id}`">
-              <td>{{ instanceLabel(p.instance_id) }}</td>
-              <td><code>{{ p.cron_expr }}</code></td>
-              <td>{{ p.timezone }}</td>
-              <td>保留最近 {{ p.retain_count }} 份 / {{ p.retain_days }} 天</td>
-              <td>
-                <span :class="p.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
-                  {{ p.enabled ? '已启用' : '已暂停' }}
-                </span>
-              </td>
-              <td>
-                <div class="cp-row-actions">
-                  <button type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly" :data-testid="`edit-policy-${p.id}`" @click="openEditPolicy(p)">
-                    编辑
-                  </button>
-                  <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="isReadonly" :data-testid="`delete-policy-${p.id}`" @click="promptDeletePolicy(p)">
-                    删除
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
+      </section>
+    </template>
 
     <!-- Create Snapshot Modal -->
     <ComputeModal :open="createSnapOpen" title="创建手动快照" @close="createSnapOpen = false">
@@ -626,4 +700,3 @@ onMounted(() => {
     />
   </div>
 </template>
-

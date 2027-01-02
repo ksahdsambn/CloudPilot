@@ -1,16 +1,35 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { isReauthenticated, useAuthStore } from '@/shell/authStore'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import { acquireConfirmationToken, consoleApi, ensureRecentReauth } from '../api'
+import ConsoleSubnav, { type ConsoleSubnavTab } from '../components/ConsoleSubnav.vue'
 import '../console.css'
-import { copyToClipboard, formatBytes, formatDateTime } from '../helpers'
+import {
+  canResumeReconciledMutations,
+  copyToClipboard,
+  formatBytes,
+  formatDateTime,
+  getReconciliationResumeBlockReason,
+} from '../helpers'
 
 const auth = useAuthStore()
 const isSuperAdmin = computed(() => auth.isSuperAdmin.value)
 const userTimezone = computed(() => auth.state.user?.timezone || 'Asia/Shanghai')
+
+const settingsTabs: readonly ConsoleSubnavTab[] = [
+  { label: '个人资料与偏好', to: '/settings' },
+  { label: '我的配额', to: '/settings/quotas' },
+  { label: '多因素与会话', to: '/settings/security' },
+  { label: 'API 令牌', to: '/settings/tokens' },
+  { label: '加密备份与恢复', to: '/settings/backups' },
+  { label: '系统信息与健康', to: '/settings/system' },
+]
 
 const loading = ref(false)
 const creatingBackup = ref(false)
@@ -46,6 +65,12 @@ const restoreEnableMaint = ref(true)
 const restoreConfirmRevoke = ref(true)
 const restoreFreezeGrants = ref(true)
 const restoreConfirmText = ref('')
+const restoreDialogRef = ref<HTMLElement | null>(null)
+const restoreCancelBtnRef = ref<HTMLButtonElement | null>(null)
+const restorePreviousFocus = ref<HTMLElement | null>(null)
+
+const canResumeMutations = computed(() => canResumeReconciledMutations(reconciliation.value))
+const resumeBlockedReason = computed(() => getReconciliationResumeBlockReason(reconciliation.value))
 
 async function loadAll(cursor?: string) {
   if (!isSuperAdmin.value) return
@@ -160,6 +185,71 @@ function openRestoreModal(item: ApiSchemas['BackupItem']) {
   restoreConfirmText.value = ''
 }
 
+function closeRestoreModal() {
+  restoreTarget.value = null
+}
+
+function getRestoreModalFocusables(): HTMLElement[] {
+  if (!restoreDialogRef.value) return []
+  const selector = [
+    'button:not(:disabled)',
+    'a[href]',
+    'input:not(:disabled)',
+    'select:not(:disabled)',
+    'textarea:not(:disabled)',
+    '[tabindex]:not([tabindex="-1"])',
+  ].join(', ')
+  return Array.from(restoreDialogRef.value.querySelectorAll<HTMLElement>(selector))
+}
+
+function handleRestoreModalKeydown(event: KeyboardEvent) {
+  if (!restoreTarget.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeRestoreModal()
+    return
+  }
+  if (event.key === 'Tab') {
+    const focusables = getRestoreModalFocusables()
+    if (focusables.length === 0) return
+    const first = focusables[0]
+    const last = focusables[focusables.length - 1]
+    if (!first || !last) return
+    const active = document.activeElement as HTMLElement | null
+    if (event.shiftKey) {
+      if (active === first || !restoreDialogRef.value?.contains(active)) {
+        event.preventDefault()
+        last.focus()
+      }
+    } else if (active === last || !restoreDialogRef.value?.contains(active)) {
+      event.preventDefault()
+      first.focus()
+    }
+  }
+}
+
+watch(restoreTarget, async (target, prevTarget) => {
+  if (target && !prevTarget) {
+    restorePreviousFocus.value =
+      typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
+    if (typeof window !== 'undefined') {
+      window.addEventListener('keydown', handleRestoreModalKeydown)
+    }
+    await nextTick()
+    if (restoreCancelBtnRef.value) {
+      restoreCancelBtnRef.value.focus()
+    } else {
+      getRestoreModalFocusables()[0]?.focus()
+    }
+  } else if (!target && prevTarget) {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('keydown', handleRestoreModalKeydown)
+    }
+    restorePreviousFocus.value?.focus?.()
+    restorePreviousFocus.value = null
+  }
+})
+
 const canSubmitRestore = computed(
   () =>
     Boolean(restoreTarget.value) &&
@@ -269,34 +359,48 @@ function prevPage() {
 }
 
 watch(isSuperAdmin, (admin) => {
-  if (admin) void loadAll()
+  if (!admin) {
+    backups.value = []
+    pagination.value = null
+    maintenance.value = null
+    reconciliation.value = null
+    restoreTarget.value = null
+    return
+  }
+  void loadAll()
 })
 
 onMounted(() => {
   if (isSuperAdmin.value) void loadAll()
 })
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('keydown', handleRestoreModalKeydown)
+  }
+})
 </script>
 
 <template>
-  <section class="cp-console-page" data-testid="backups-page">
+  <section class="cp-page" data-testid="backups-page">
     <div v-if="!isSuperAdmin" class="cp-card cp-notice-box cp-notice-danger" data-testid="admin-only-guard">
       <h1 style="margin: 0 0 6px; font-size: 18px">权限受限（仅超级管理员可访问）</h1>
       <p style="margin: 0 0 10px">加密备份、完整性校验、隔离恢复与对账放行属于超级管理员高危运维操作。</p>
-      <router-link class="cp-btn cp-btn-sm" to="/settings">返回个人资料与偏好</router-link>
+      <RouterLink class="cp-btn cp-btn-sm" to="/settings">返回个人资料与偏好</RouterLink>
     </div>
 
     <template v-else>
-      <header class="cp-console-header">
-        <div class="cp-console-title-group">
+      <PageHeader
+        title="加密备份、校验与隔离恢复"
+        :count="backups.length"
+        subtitle="支持立即加密备份、定时策略（保留不少于 7 份）、完整性解密校验、维护模式门禁及恢复后只读对账"
+      >
+        <template #badge>
           <span class="cp-badge cp-badge-primary">仅超级管理员 · Re-auth + 单次确认令牌</span>
-          <h1>加密备份、校验与隔离恢复</h1>
-          <p class="cp-console-subtitle">
-            支持立即加密备份、定时策略（保留不少于 7 份）、完整性解密校验、维护模式门禁及恢复后只读对账。
-          </p>
-        </div>
-        <div class="cp-console-actions">
+        </template>
+        <template #actions>
           <span class="cp-badge" :class="isReauthenticated() ? 'cp-badge-success' : 'cp-badge-warning'">
-            {{ isReauthenticated() ? '5 分钟安全重认证有效' : '恢复/切换维护模式将触发重认证' }}
+            {{ isReauthenticated() ? '5 分钟安全重认证有效' : '恢复/维护切换将触发重认证' }}
           </span>
           <button
             type="button"
@@ -305,19 +409,13 @@ onMounted(() => {
             data-testid="backup-create-btn"
             @click="handleCreateBackup"
           >
-            {{ creatingBackup ? '创建中…' : '立即创建加密备份' }}
+            <CpIcon name="plus" :size="16" />
+            <span>{{ creatingBackup ? '创建中…' : '立即创建加密备份' }}</span>
           </button>
-        </div>
-      </header>
+        </template>
+      </PageHeader>
 
-      <nav class="cp-tabs" aria-label="系统与个人设置导航">
-        <router-link class="cp-tab-btn" to="/settings">个人资料与偏好</router-link>
-        <router-link class="cp-tab-btn" to="/settings/quotas">我的配额</router-link>
-        <router-link class="cp-tab-btn" to="/settings/security">多因素与会话</router-link>
-        <router-link class="cp-tab-btn" to="/settings/tokens">API 令牌</router-link>
-        <router-link class="cp-tab-btn active" to="/settings/backups">加密备份与恢复</router-link>
-        <router-link class="cp-tab-btn" to="/settings/system">系统信息与健康</router-link>
-      </nav>
+      <ConsoleSubnav :tabs="settingsTabs" aria-label="系统与个人设置导航" />
 
       <ErrorBanner
         :error="localError"
@@ -340,7 +438,7 @@ onMounted(() => {
       >
         <div class="cp-console-header">
           <div>
-            <h2 style="margin: 0; font-size: 16px">
+            <h2 style="margin: 0; font-size: 18px">
               系统维护模式：{{ maintenance.enabled ? '已开启（允许执行隔离恢复）' : '未开启（恢复前必须先开启）' }}
             </h2>
             <p class="cp-field-help" style="margin-top: 4px">
@@ -372,16 +470,16 @@ onMounted(() => {
       <!-- Backup Schedule & Reconciliation -->
       <div class="cp-grid-2">
         <section class="cp-card" aria-label="定时备份策略">
-          <h2 style="margin: 0 0 10px; font-size: 16px">定时加密备份策略</h2>
+          <h2 style="margin: 0 0 12px; font-size: 18px">定时加密备份策略</h2>
           <form class="cp-form-stack" @submit.prevent="handleSaveSchedule">
-            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px">
+            <label class="cp-check-label" style="display: flex; align-items: center; gap: 8px; font-size: 14px">
               <input v-model="schedule.enabled" type="checkbox" />
               <span>启用定时自动加密备份</span>
             </label>
             <div class="cp-grid-2">
               <div class="cp-field-group">
                 <label for="sched-cron">Cron 表达式</label>
-                <input id="sched-cron" v-model="schedule.cron_expr" type="text" class="cp-input-inline" required />
+                <input id="sched-cron" v-model="schedule.cron_expr" type="text" class="cp-input" required />
               </div>
               <div class="cp-field-group">
                 <label for="sched-retain">保留份数（最低 7 份）</label>
@@ -390,7 +488,7 @@ onMounted(() => {
                   v-model.number="schedule.retain_count"
                   type="number"
                   min="7"
-                  class="cp-input-inline"
+                  class="cp-input"
                   required
                 />
               </div>
@@ -401,7 +499,7 @@ onMounted(() => {
                 id="sched-uri"
                 v-model="schedule.external_storage_uri"
                 type="text"
-                class="cp-input-inline"
+                class="cp-input"
                 placeholder="s3://backup-bucket/cloudpilot"
               />
             </div>
@@ -414,41 +512,71 @@ onMounted(() => {
         </section>
 
         <section v-if="reconciliation" class="cp-card" aria-label="恢复后只读对账状态" data-testid="reconciliation-panel">
-          <div class="cp-console-header" style="margin-bottom: 10px">
-            <h2 style="margin: 0; font-size: 16px">恢复后只读对账与写冻结门禁</h2>
-            <span class="cp-badge" :class="reconciliation.mutations_paused ? 'cp-badge-danger' : 'cp-badge-success'">
-              {{ reconciliation.mutations_paused ? '变更已冻结 (mutations_paused)' : '变更调度正常' }}
-            </span>
+          <div class="cp-console-header" style="margin-bottom: 12px">
+            <h2 style="margin: 0; font-size: 18px">恢复后只读对账与写冻结门禁</h2>
+            <div class="cp-row-actions">
+              <span
+                v-if="reconciliation.reconciliation_running"
+                class="cp-badge cp-badge-warning"
+                data-testid="reconciliation-running-badge"
+              >
+                对账扫描运行中
+              </span>
+              <span class="cp-badge" :class="reconciliation.mutations_paused ? 'cp-badge-danger' : 'cp-badge-success'">
+                {{ reconciliation.mutations_paused ? '变更已冻结 (mutations_paused)' : '变更调度正常' }}
+              </span>
+            </div>
           </div>
-          <div class="cp-notice-box cp-form-stack" style="gap: 6px; margin-bottom: 10px">
+          <div class="cp-notice-box cp-form-stack" style="gap: 6px; margin-bottom: 12px">
             <div class="cp-mobile-card-row">
               <span>冻结授权数 / 未知结果任务 / 待对账倒计时</span>
-              <strong>
+              <strong class="cp-num">
                 {{ reconciliation.frozen_grants_count }} / {{ reconciliation.unknown_jobs_count }} / {{ reconciliation.reconciling_countdowns_count }}
               </strong>
             </div>
             <div class="cp-mobile-card-row">
-              <span>最近对账时间</span>
-              <span>{{ formatDateTime(reconciliation.last_reconciled_at, userTimezone) }}</span>
+              <span>对账扫描状态</span>
+              <strong data-testid="reconciliation-running-status">
+                {{ reconciliation.reconciliation_running ? '运行中 (reconciliation_running)' : '空闲' }}
+              </strong>
+            </div>
+            <div class="cp-mobile-card-row">
+              <span>最近恢复时间</span>
+              <span class="cp-num" data-testid="reconciliation-last-restore">
+                {{ formatDateTime(reconciliation.last_restore_at, userTimezone) }}
+              </span>
+            </div>
+            <div class="cp-mobile-card-row">
+              <span>最近对账完成时间</span>
+              <span class="cp-num" data-testid="reconciliation-last-reconciled">
+                {{ formatDateTime(reconciliation.last_reconciled_at, userTimezone) }}
+              </span>
             </div>
             <div v-if="reconciliation.pause_reason" class="cp-field-help">
               原因：{{ reconciliation.pause_reason }}
             </div>
           </div>
+          <DisabledActionHint
+            v-if="resumeBlockedReason"
+            id="reconcile-resume-blocked"
+            :disabled="true"
+            :reason="resumeBlockedReason"
+            style="margin-bottom: 10px"
+          />
           <div class="cp-row-actions">
             <button
               type="button"
               class="cp-btn"
-              :disabled="runningReconcile"
+              :disabled="runningReconcile || Boolean(reconciliation.reconciliation_running)"
               data-testid="reconcile-run-btn"
               @click="handleRunReconciliation"
             >
-              {{ runningReconcile ? '对账启动中…' : '执行只读对账扫描' }}
+              {{ runningReconcile || reconciliation.reconciliation_running ? '对账运行中…' : '执行只读对账扫描' }}
             </button>
             <button
               type="button"
               class="cp-btn cp-btn-primary"
-              :disabled="resumingMutations || !reconciliation.mutations_paused"
+              :disabled="resumingMutations || !canResumeMutations"
               data-testid="reconcile-resume-btn"
               @click="handleResumeMutations"
             >
@@ -459,110 +587,141 @@ onMounted(() => {
       </div>
 
       <!-- Backups Table -->
-      <div class="cp-card">
-        <h2 style="margin: 0 0 10px; font-size: 16px">加密备份清单</h2>
-        <div v-if="loading && backups.length === 0" class="cp-empty-state">正在加载加密备份清单…</div>
-        <div v-else-if="backups.length === 0" class="cp-empty-state">暂无加密备份记录。</div>
+      <div v-if="loading && backups.length === 0" class="cp-form-stack" aria-busy="true">
+        <div v-for="n in 3" :key="n" class="cp-skeleton-row" />
+      </div>
 
-        <template v-else>
-          <div class="cp-table-wrap">
-            <table class="cp-table">
-              <thead>
-                <tr>
-                  <th>备份 ID 与状态</th>
-                  <th>大小 / 架构版本</th>
-                  <th>Manifest SHA-256</th>
-                  <th>校验与创建时间</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="b in backups" :key="b.id" :data-testid="`backup-row-${b.id}`">
-                  <td>
-                    <code>{{ b.id }}</code>
-                    <div class="cp-row-actions" style="margin-top: 4px">
-                      <span
-                        class="cp-badge"
-                        :class="{
-                          'cp-badge-success': b.status === 'verified' || b.status === 'ready',
-                          'cp-badge-warning': b.status === 'creating',
-                          'cp-badge-danger': b.status === 'failed' || b.status === 'expired',
-                        }"
-                      >
-                        {{ b.status }}
-                      </span>
-                      <span class="cp-badge cp-badge-primary">{{ b.encrypted ? 'AEAD 加密' : '未加密' }}</span>
-                    </div>
-                  </td>
-                  <td>
-                    <div>{{ formatBytes(b.size_bytes) }}</div>
-                    <div v-if="b.schema_version" class="cp-field-help">Schema: {{ b.schema_version }}</div>
-                  </td>
-                  <td>
-                    <code style="font-size: 12px">{{ b.manifest_sha256.slice(0, 18) }}…</code>
-                    <button type="button" class="cp-btn cp-btn-sm" style="margin-left: 6px" @click="copyToClipboard(b.manifest_sha256)">
+      <EmptyState
+        v-else-if="backups.length === 0"
+        icon="shield"
+        title="暂无加密备份记录"
+        description="点击右上角「立即创建加密备份」生成首份全量加密备份。"
+      />
+
+      <div v-else class="cp-table-card">
+        <div style="padding: 16px 20px 10px">
+          <h2 style="margin: 0; font-size: 18px">加密备份清单</h2>
+        </div>
+
+        <div class="cp-table-wrap">
+          <table class="cp-table">
+            <thead>
+              <tr>
+                <th>备份 ID 与状态</th>
+                <th>大小 / 架构版本</th>
+                <th>Manifest SHA-256</th>
+                <th>校验与创建时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="b in backups" :key="b.id" :data-testid="`backup-row-${b.id}`">
+                <td>
+                  <code class="cp-mono">{{ b.id }}</code>
+                  <div class="cp-row-actions" style="margin-top: 4px">
+                    <span
+                      class="cp-badge"
+                      :class="{
+                        'cp-badge-success': b.status === 'verified' || b.status === 'ready',
+                        'cp-badge-warning': b.status === 'creating',
+                        'cp-badge-danger': b.status === 'failed' || b.status === 'expired',
+                      }"
+                    >
+                      {{ b.status }}
+                    </span>
+                    <span class="cp-badge cp-badge-primary">{{ b.encrypted ? 'AEAD 加密' : '未加密' }}</span>
+                  </div>
+                </td>
+                <td>
+                  <div class="cp-num">{{ formatBytes(b.size_bytes) }}</div>
+                  <div v-if="b.schema_version" class="cp-field-help">Schema: {{ b.schema_version }}</div>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <code class="cp-mono" style="font-size: 12px">{{ b.manifest_sha256.slice(0, 18) }}…</code>
+                    <button type="button" class="cp-btn cp-btn-sm cp-btn-ghost" @click="copyToClipboard(b.manifest_sha256)">
                       复制
                     </button>
-                  </td>
-                  <td>
-                    <div>创建：{{ formatDateTime(b.created_at, userTimezone) }}</div>
-                    <div class="cp-field-help">
-                      校验：{{ b.verified_at ? formatDateTime(b.verified_at, userTimezone) : '尚未校验' }}
-                    </div>
-                  </td>
-                  <td>
-                    <div class="cp-row-actions">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :disabled="verifyingId === b.id || b.status === 'creating'"
-                        :data-testid="`backup-verify-${b.id}`"
-                        @click="handleVerifyBackup(b)"
-                      >
-                        {{ verifyingId === b.id ? '校验中…' : '完整性校验' }}
-                      </button>
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-danger"
-                        :disabled="b.status === 'failed' || b.status === 'expired' || b.status === 'creating'"
-                        :data-testid="`backup-restore-${b.id}`"
-                        @click="openRestoreModal(b)"
-                      >
-                        隔离恢复
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+                  </div>
+                </td>
+                <td>
+                  <div class="cp-num">创建：{{ formatDateTime(b.created_at, userTimezone) }}</div>
+                  <div class="cp-field-help cp-num">
+                    校验：{{ b.verified_at ? formatDateTime(b.verified_at, userTimezone) : '尚未校验' }}
+                  </div>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <button
+                      type="button"
+                      class="cp-btn cp-btn-sm"
+                      :disabled="verifyingId === b.id || b.status === 'creating'"
+                      :data-testid="`backup-verify-${b.id}`"
+                      @click="handleVerifyBackup(b)"
+                    >
+                      {{ verifyingId === b.id ? '校验中…' : '完整性校验' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="cp-btn cp-btn-sm cp-btn-danger"
+                      :disabled="b.status === 'failed' || b.status === 'expired' || b.status === 'creating'"
+                      :data-testid="`backup-restore-${b.id}`"
+                      @click="openRestoreModal(b)"
+                    >
+                      隔离恢复
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
 
-          <div class="cp-mobile-cards">
-            <article v-for="b in backups" :key="`m-${b.id}`" class="cp-mobile-card">
-              <div class="cp-mobile-card-row">
-                <code>{{ b.id }}</code>
-                <span class="cp-badge">{{ b.status }}</span>
-              </div>
-              <div class="cp-mobile-card-row">
-                <span>{{ formatBytes(b.size_bytes) }}</span>
-                <span>{{ formatDateTime(b.created_at, userTimezone) }}</span>
-              </div>
-              <div class="cp-row-actions">
-                <button type="button" class="cp-btn cp-btn-sm" @click="handleVerifyBackup(b)">校验</button>
-                <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" @click="openRestoreModal(b)">隔离恢复</button>
-              </div>
-            </article>
-          </div>
+        <div class="cp-mobile-cards" style="padding: 12px">
+          <article v-for="b in backups" :key="`m-${b.id}`" class="cp-mobile-card">
+            <div class="cp-mobile-card-row">
+              <code class="cp-mono">{{ b.id }}</code>
+              <span class="cp-badge">{{ b.status }}</span>
+            </div>
+            <div class="cp-mobile-card-row">
+              <span class="cp-num">{{ formatBytes(b.size_bytes) }}</span>
+              <span class="cp-num">{{ formatDateTime(b.created_at, userTimezone) }}</span>
+            </div>
+            <div class="cp-row-actions">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm"
+                :disabled="verifyingId === b.id || b.status === 'creating'"
+                :data-testid="`backup-mobile-verify-${b.id}`"
+                @click="handleVerifyBackup(b)"
+              >
+                {{ verifyingId === b.id ? '校验中…' : '校验' }}
+              </button>
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm cp-btn-danger"
+                :disabled="b.status === 'failed' || b.status === 'expired' || b.status === 'creating'"
+                :data-testid="`backup-mobile-restore-${b.id}`"
+                @click="openRestoreModal(b)"
+              >
+                隔离恢复
+              </button>
+            </div>
+          </article>
+        </div>
 
-          <div class="cp-row-actions" style="margin-top: 12px; justify-content: flex-end">
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="cursorStack.length === 0" @click="prevPage">
+        <div class="cp-pagination" style="padding: 12px 16px">
+          <span class="cp-field-help cp-num">本页 {{ backups.length }} 份备份</span>
+          <div class="cp-pagination-pages">
+            <button type="button" class="cp-pagination-btn" :disabled="cursorStack.length === 0" @click="prevPage">
               上一页
             </button>
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="!pagination?.has_more" @click="nextPage">
+            <span class="cp-pagination-btn is-active" aria-current="page">{{ cursorStack.length + 1 }}</span>
+            <button type="button" class="cp-pagination-btn" :disabled="!pagination?.has_more" @click="nextPage">
               下一页
             </button>
           </div>
-        </template>
+        </div>
       </div>
 
       <!-- Restore Confirmation Modal -->
@@ -573,8 +732,9 @@ onMounted(() => {
         aria-modal="true"
         aria-labelledby="restore-modal-title"
         data-testid="restore-modal"
+        @click.self="closeRestoreModal"
       >
-        <div class="cp-modal-dialog">
+        <div ref="restoreDialogRef" class="cp-modal-dialog cp-form-stack">
           <h2 id="restore-modal-title" style="margin: 0; font-size: 18px; color: var(--cp-danger)">
             隔离恢复加密备份：{{ restoreTarget.id }}
           </h2>
@@ -596,17 +756,17 @@ onMounted(() => {
             </div>
           </div>
 
-          <label style="display: flex; align-items: center; gap: 8px; font-size: 13px">
+          <label class="cp-check-label" style="display: flex; align-items: center; gap: 8px; font-size: 13px">
             <input v-model="restoreEnableMaint" type="checkbox" />
-            <span>确认当前处于维护模式 (`enable_maintenance_mode`)</span>
+            <span>确认当前处于维护模式 (<code>enable_maintenance_mode</code>)</span>
           </label>
-          <label style="display: flex; align-items: center; gap: 8px; font-size: 13px">
+          <label class="cp-check-label" style="display: flex; align-items: center; gap: 8px; font-size: 13px">
             <input v-model="restoreConfirmRevoke" type="checkbox" />
-            <span>确认吊销全部现有会话、令牌与确认凭证 (`confirm_session_revocation`)</span>
+            <span>确认吊销全部现有会话、令牌与确认凭证 (<code>confirm_session_revocation</code>)</span>
           </label>
-          <label style="display: flex; align-items: center; gap: 8px; font-size: 13px">
+          <label class="cp-check-label" style="display: flex; align-items: center; gap: 8px; font-size: 13px">
             <input v-model="restoreFreezeGrants" type="checkbox" />
-            <span>冻结不确定授权直至只读对账核验 (`freeze_uncertain_grants`)</span>
+            <span>冻结不确定授权直至只读对账核验 (<code>freeze_uncertain_grants</code>)</span>
           </label>
 
           <div class="cp-field-group">
@@ -615,7 +775,7 @@ onMounted(() => {
               id="restore-confirm-phrase"
               v-model="restoreConfirmText"
               type="text"
-              class="cp-input-inline"
+              class="cp-input"
               placeholder="RESTORE"
               data-testid="restore-confirm-input"
             />
@@ -629,7 +789,7 @@ onMounted(() => {
           />
 
           <div class="cp-row-actions" style="justify-content: flex-end">
-            <button type="button" class="cp-btn" @click="restoreTarget = null">取消</button>
+            <button ref="restoreCancelBtnRef" type="button" class="cp-btn" @click="closeRestoreModal">取消</button>
             <button
               type="button"
               class="cp-btn cp-btn-danger"

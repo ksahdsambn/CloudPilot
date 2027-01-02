@@ -78,7 +78,7 @@ async fn ui_three_role_rbac_enforcement() -> anyhow::Result<()> {
         .wait_for_selector("[data-testid=\"instances-view\"]")
         .await?;
     let ro_create_disabled = browser
-        .eval("Boolean(document.querySelector('[data-testid=\"go-create-instance-btn\"]')?.disabled || !document.querySelector('[data-testid=\"go-create-instance-btn\"]'))")
+        .eval("Boolean(!document.querySelector('[data-testid=\"create-instance-link\"]') && document.querySelector('[data-testid=\"create-instance-disabled-btn\"]')?.disabled)")
         .await?;
     assert_eq!(ro_create_disabled.as_bool(), Some(true));
 

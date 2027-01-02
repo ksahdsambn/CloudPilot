@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import { consoleApi } from '../api'
+import ConsoleSubnav, { type ConsoleSubnavTab } from '../components/ConsoleSubnav.vue'
 import '../console.css'
 import { formatMoney, moneyToDecimalNumber, moneyToDecimalString, parseDecimalToMoney } from '../helpers'
 
@@ -14,9 +18,16 @@ const isSuperAdmin = computed(() => auth.isSuperAdmin.value)
 const isReadonly = computed(() => auth.isReadonly.value)
 const canWriteBudgets = computed(() => !isReadonly.value)
 
+const costTabs: readonly ConsoleSubnavTab[] = [
+  { label: '成本总览', to: '/cost' },
+  { label: 'AWS Credits', to: '/cost/credits' },
+  { label: '预算与告警', to: '/cost/budgets' },
+]
+
 const loading = ref(true)
 const saving = ref(false)
 const localError = ref<ApiError | null>(null)
+const validationError = ref('')
 const notice = ref('')
 const items = ref<ApiSchemas['CostBudget'][]>([])
 const pagination = ref<ApiSchemas['PaginationMeta'] | null>(null)
@@ -81,6 +92,7 @@ async function loadBudgets(cursor?: string) {
 
 function openCreateForm() {
   if (!canWriteBudgets.value) return
+  validationError.value = ''
   editingBudgetId.value = null
   formName.value = ''
   formScopeType.value = isSuperAdmin.value ? 'global' : 'user'
@@ -94,6 +106,7 @@ function openCreateForm() {
 
 function openEditForm(budget: ApiSchemas['CostBudget']) {
   if (!canEditBudget(budget)) return
+  validationError.value = ''
   editingBudgetId.value = budget.id
   formName.value = budget.name
   formScopeType.value = isSuperAdmin.value ? budget.scope_type : 'user'
@@ -115,8 +128,14 @@ function parseAlertPercentages(raw: string): number[] {
 
 async function submitBudgetForm() {
   if (!canWriteBudgets.value) return
+  validationError.value = ''
+  if (!formName.value.trim()) {
+    validationError.value = '请输入有效的预算名称（不能为空）。'
+    return
+  }
   const limitMoney = parseDecimalToMoney(formAmount.value, formCurrency.value)
-  if (!limitMoney || !formName.value.trim()) {
+  if (!limitMoney || limitMoney.amount_minor <= 0) {
+    validationError.value = '请输入大于 0 的有效预算上限金额。'
     return
   }
   const effectiveScopeType = isSuperAdmin.value ? formScopeType.value : 'user'
@@ -189,18 +208,18 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="cp-console-page" data-testid="cost-budgets-page">
-    <header class="cp-console-header">
-      <div class="cp-console-title-group">
+  <section class="cp-page" data-testid="cost-budgets-page">
+    <PageHeader
+      title="AWS Budgets 与面板预算"
+      :count="items.length"
+      subtitle="配置百分比告警阈值与超预算暂停新建实例策略；AWS Budgets 同步项以只读方式展示"
+    >
+      <template #badge>
         <span class="cp-badge cp-badge-primary">
           {{ isSuperAdmin ? '全局/账号/用户预算管理' : isReadonly ? '个人预算只读视图' : '个人预算管理' }}
         </span>
-        <h1>AWS Budgets 与面板预算</h1>
-        <p class="cp-console-subtitle">
-          配置百分比告警阈值与超预算暂停新建实例策略；AWS Budgets 同步项以只读方式展示。
-        </p>
-      </div>
-      <div class="cp-console-actions">
+      </template>
+      <template #actions>
         <button
           v-if="canWriteBudgets"
           type="button"
@@ -208,7 +227,8 @@ onMounted(() => {
           data-testid="budget-create-btn"
           @click="openCreateForm"
         >
-          {{ isSuperAdmin ? '新建预算' : '新建个人预算' }}
+          <CpIcon name="plus" :size="16" />
+          <span>{{ isSuperAdmin ? '新建预算' : '新建个人预算' }}</span>
         </button>
         <DisabledActionHint
           v-else
@@ -216,14 +236,10 @@ onMounted(() => {
           :disabled="true"
           reason="当前为只读角色（readonly），无权创建或修改预算策略"
         />
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
-    <nav class="cp-tabs" aria-label="费用中心导航">
-      <router-link class="cp-tab-btn" to="/cost">成本总览</router-link>
-      <router-link class="cp-tab-btn" to="/cost/credits">AWS Credits</router-link>
-      <router-link class="cp-tab-btn active" to="/cost/budgets">预算与告警</router-link>
-    </nav>
+    <ConsoleSubnav :tabs="costTabs" aria-label="费用中心导航" />
 
     <ErrorBanner
       :error="localError"
@@ -237,10 +253,20 @@ onMounted(() => {
     </div>
 
     <div v-if="formOpen && canWriteBudgets" class="cp-card" data-testid="budget-form-card">
-      <h2 style="margin: 0 0 10px; font-size: 16px">
+      <h2 style="margin: 0 0 12px; font-size: 18px">
         {{ editingBudgetId ? '编辑面板预算' : '创建面板预算' }}
       </h2>
-      <form class="cp-form-stack" @submit.prevent="submitBudgetForm">
+      <div
+        v-if="validationError"
+        id="budget-validation-error"
+        class="cp-notice-box cp-notice-danger"
+        role="alert"
+        style="margin-bottom: 12px"
+        data-testid="budget-validation-error"
+      >
+        {{ validationError }}
+      </div>
+      <form class="cp-form-stack" novalidate @submit.prevent="submitBudgetForm">
         <div class="cp-grid-2">
           <div class="cp-field-group">
             <label for="budget-name">预算名称</label>
@@ -300,11 +326,13 @@ onMounted(() => {
                 id="budget-amount"
                 v-model="formAmount"
                 type="number"
-                step="0.01"
-                min="0.01"
+                step="any"
+                min="0.000001"
                 class="cp-input-inline"
                 style="flex: 1"
                 required
+                :aria-invalid="Boolean(validationError)"
+                :aria-describedby="validationError ? 'budget-validation-error' : undefined"
                 data-testid="budget-amount-input"
               />
             </div>
@@ -323,9 +351,9 @@ onMounted(() => {
           </div>
         </div>
 
-        <label style="display: flex; align-items: center; gap: 8px; font-size: 13px">
+        <label class="cp-check-label" style="display: flex; align-items: center; gap: 8px; font-size: 14px">
           <input v-model="formPauseOnExceeded" type="checkbox" data-testid="budget-pause-checkbox" />
-          <span>超预算后自动暂停新建服务器实例（`pause_create_on_exceeded`）</span>
+          <span>超预算后自动暂停新建服务器实例（<code>pause_create_on_exceeded</code>）</span>
         </label>
 
         <div class="cp-row-actions">
@@ -337,9 +365,21 @@ onMounted(() => {
       </form>
     </div>
 
-    <div class="cp-card">
-      <div class="cp-console-header" style="margin-bottom: 10px">
-        <h2 style="margin: 0; font-size: 16px">预算列表与阈值状态</h2>
+    <div v-if="loading && items.length === 0" class="cp-form-stack" aria-busy="true">
+      <div v-for="n in 3" :key="n" class="cp-skeleton-row" />
+    </div>
+
+    <EmptyState
+      v-else-if="items.length === 0"
+      icon="wallet"
+      title="暂无预算策略记录"
+      description="创建预算阈值以在费用接近或超过月度上限时触发告警或暂停创建新实例。"
+      data-testid="budgets-empty"
+    />
+
+    <div v-else class="cp-table-card">
+      <div class="cp-console-header" style="padding: 16px 20px 10px">
+        <h2 style="margin: 0; font-size: 18px">预算列表与阈值状态</h2>
         <div class="cp-row-actions">
           <label for="budget-sort-dir" class="sr-only">排序方向</label>
           <select
@@ -354,130 +394,127 @@ onMounted(() => {
         </div>
       </div>
 
-      <div v-if="loading && items.length === 0" class="cp-empty-state">正在加载预算列表…</div>
-      <div v-else-if="items.length === 0" class="cp-empty-state" data-testid="budgets-empty">
-        暂无预算策略记录。
+      <div class="cp-table-wrap">
+        <table class="cp-table">
+          <thead>
+            <tr>
+              <th>预算名称与来源</th>
+              <th>作用域</th>
+              <th>上限 / 实际 / 承诺估算</th>
+              <th>告警阈值与执行策略</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="b in items" :key="b.id" :data-testid="`budget-row-${b.id}`">
+              <td>
+                <strong>{{ b.name }}</strong>
+                <div class="cp-row-actions" style="margin-top: 4px">
+                  <span class="cp-badge" :class="b.source === 'aws_budgets' ? 'cp-badge-primary' : ''">
+                    {{ b.source === 'aws_budgets' ? 'AWS Budgets（只读同步）' : '面板预算' }}
+                  </span>
+                </div>
+              </td>
+              <td>
+                <span>{{ b.scope_type }}</span>
+                <div v-if="b.scope_id" class="cp-field-help"><code class="cp-mono">{{ b.scope_id }}</code></div>
+              </td>
+              <td>
+                <div class="cp-num">上限：<strong>{{ formatMoney(b.limit_amount) }}</strong></div>
+                <div class="cp-field-help cp-num">
+                  实际：{{ formatMoney(b.actual_spend, '暂无') }} · 承诺：{{ formatMoney(b.committed_estimate, '暂无') }}
+                </div>
+                <div v-if="utilizationPercent(b) !== null" class="cp-progress-track" style="margin-top: 6px">
+                  <div
+                    class="cp-progress-fill"
+                    :class="{
+                      warn: (utilizationPercent(b) ?? 0) >= 80 && (utilizationPercent(b) ?? 0) < 100,
+                      danger: (utilizationPercent(b) ?? 0) >= 100,
+                    }"
+                    :style="{ width: `${Math.min(100, utilizationPercent(b) ?? 0)}%` }"
+                  />
+                </div>
+              </td>
+              <td>
+                <div class="cp-chip-list">
+                  <span
+                    v-for="pct in b.alert_percentages"
+                    :key="pct"
+                    class="cp-badge cp-num"
+                    :class="triggeredThresholds(b).includes(pct) ? 'cp-badge-danger' : ''"
+                  >
+                    {{ pct }}%{{ triggeredThresholds(b).includes(pct) ? ' (已触发)' : '' }}
+                  </span>
+                </div>
+                <div v-if="b.pause_create_on_exceeded" class="cp-field-help" style="margin-top: 4px; color: var(--cp-warning)">
+                  超限暂停新建实例
+                </div>
+              </td>
+              <td>
+                <div v-if="canEditBudget(b)" class="cp-row-actions">
+                  <button
+                    type="button"
+                    class="cp-btn cp-btn-sm"
+                    :data-testid="`budget-edit-${b.id}`"
+                    @click="openEditForm(b)"
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    class="cp-btn cp-btn-sm cp-btn-danger"
+                    :data-testid="`budget-delete-${b.id}`"
+                    @click="deleteTarget = b"
+                  >
+                    删除
+                  </button>
+                </div>
+                <DisabledActionHint
+                  v-else-if="isReadonly"
+                  :id="`budget-row-disabled-${b.id}`"
+                  :disabled="true"
+                  reason="只读角色无权修改或删除预算"
+                />
+                <span v-else class="cp-field-help">只读同步项</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
 
-      <template v-else>
-        <div class="cp-table-wrap">
-          <table class="cp-table">
-            <thead>
-              <tr>
-                <th>预算名称与来源</th>
-                <th>作用域</th>
-                <th>上限 / 实际 / 承诺估算</th>
-                <th>告警阈值与执行策略</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="b in items" :key="b.id" :data-testid="`budget-row-${b.id}`">
-                <td>
-                  <strong>{{ b.name }}</strong>
-                  <div class="cp-row-actions" style="margin-top: 4px">
-                    <span class="cp-badge" :class="b.source === 'aws_budgets' ? 'cp-badge-primary' : ''">
-                      {{ b.source === 'aws_budgets' ? 'AWS Budgets（只读同步）' : '面板预算' }}
-                    </span>
-                  </div>
-                </td>
-                <td>
-                  <span>{{ b.scope_type }}</span>
-                  <div v-if="b.scope_id" class="cp-field-help"><code>{{ b.scope_id }}</code></div>
-                </td>
-                <td>
-                  <div>上限：<strong>{{ formatMoney(b.limit_amount) }}</strong></div>
-                  <div class="cp-field-help">
-                    实际：{{ formatMoney(b.actual_spend, '暂无') }} · 承诺：{{ formatMoney(b.committed_estimate, '暂无') }}
-                  </div>
-                  <div v-if="utilizationPercent(b) !== null" class="cp-progress-track" style="margin-top: 6px">
-                    <div
-                      class="cp-progress-fill"
-                      :class="{
-                        warn: (utilizationPercent(b) ?? 0) >= 80 && (utilizationPercent(b) ?? 0) < 100,
-                        danger: (utilizationPercent(b) ?? 0) >= 100,
-                      }"
-                      :style="{ width: `${Math.min(100, utilizationPercent(b) ?? 0)}%` }"
-                    />
-                  </div>
-                </td>
-                <td>
-                  <div class="cp-chip-list">
-                    <span
-                      v-for="pct in b.alert_percentages"
-                      :key="pct"
-                      class="cp-badge"
-                      :class="triggeredThresholds(b).includes(pct) ? 'cp-badge-danger' : ''"
-                    >
-                      {{ pct }}%{{ triggeredThresholds(b).includes(pct) ? ' (已触发)' : '' }}
-                    </span>
-                  </div>
-                  <div v-if="b.pause_create_on_exceeded" class="cp-field-help" style="margin-top: 4px; color: var(--cp-warning)">
-                    超限暂停新建实例
-                  </div>
-                </td>
-                <td>
-                  <div v-if="canEditBudget(b)" class="cp-row-actions">
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm"
-                      :data-testid="`budget-edit-${b.id}`"
-                      @click="openEditForm(b)"
-                    >
-                      编辑
-                    </button>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-danger"
-                      :data-testid="`budget-delete-${b.id}`"
-                      @click="deleteTarget = b"
-                    >
-                      删除
-                    </button>
-                  </div>
-                  <DisabledActionHint
-                    v-else-if="isReadonly"
-                    :id="`budget-row-disabled-${b.id}`"
-                    :disabled="true"
-                    reason="只读角色无权修改或删除预算"
-                  />
-                  <span v-else class="cp-field-help">只读同步项</span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+      <div class="cp-mobile-cards" style="padding: 12px">
+        <article v-for="b in items" :key="`m-${b.id}`" class="cp-mobile-card">
+          <div class="cp-mobile-card-row">
+            <strong>{{ b.name }}</strong>
+            <span class="cp-badge">{{ b.scope_type }}</span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span>预算上限</span>
+            <strong class="cp-num">{{ formatMoney(b.limit_amount) }}</strong>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span>实际消费</span>
+            <span class="cp-num">{{ formatMoney(b.actual_spend, '暂无') }}</span>
+          </div>
+          <div v-if="canEditBudget(b)" class="cp-row-actions">
+            <button type="button" class="cp-btn cp-btn-sm" @click="openEditForm(b)">编辑</button>
+            <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" @click="deleteTarget = b">删除</button>
+          </div>
+        </article>
+      </div>
 
-        <div class="cp-mobile-cards">
-          <article v-for="b in items" :key="`m-${b.id}`" class="cp-mobile-card">
-            <div class="cp-mobile-card-row">
-              <strong>{{ b.name }}</strong>
-              <span class="cp-badge">{{ b.scope_type }}</span>
-            </div>
-            <div class="cp-mobile-card-row">
-              <span>预算上限</span>
-              <strong>{{ formatMoney(b.limit_amount) }}</strong>
-            </div>
-            <div class="cp-mobile-card-row">
-              <span>实际消费</span>
-              <span>{{ formatMoney(b.actual_spend, '暂无') }}</span>
-            </div>
-            <div v-if="canEditBudget(b)" class="cp-row-actions">
-              <button type="button" class="cp-btn cp-btn-sm" @click="openEditForm(b)">编辑</button>
-              <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" @click="deleteTarget = b">删除</button>
-            </div>
-          </article>
-        </div>
-
-        <div class="cp-row-actions" style="margin-top: 12px; justify-content: flex-end">
-          <button type="button" class="cp-btn cp-btn-sm" :disabled="cursorStack.length === 0" @click="prevPage">
+      <div class="cp-pagination" style="padding: 12px 16px">
+        <span class="cp-field-help cp-num">本页 {{ items.length }} 项预算</span>
+        <div class="cp-pagination-pages">
+          <button type="button" class="cp-pagination-btn" :disabled="cursorStack.length === 0" @click="prevPage">
             上一页
           </button>
-          <button type="button" class="cp-btn cp-btn-sm" :disabled="!pagination?.has_more" @click="nextPage">
+          <span class="cp-pagination-btn is-active" aria-current="page">{{ cursorStack.length + 1 }}</span>
+          <button type="button" class="cp-pagination-btn" :disabled="!pagination?.has_more" @click="nextPage">
             下一页
           </button>
         </div>
-      </template>
+      </div>
     </div>
 
     <ConfirmDangerModal
@@ -487,7 +524,7 @@ onMounted(() => {
       :resource-name="deleteTarget?.name ?? ''"
       :require-confirm-text="false"
       :requires-reauth="false"
-      impact="删除后将停止该预算的百分比告警及超限暂停新建规则。"
+      impact-summary="删除后将停止该预算的百分比告警及超限暂停新建规则。"
       :loading="deleting"
       @close="deleteTarget = null"
       @confirm="confirmDeleteBudget"

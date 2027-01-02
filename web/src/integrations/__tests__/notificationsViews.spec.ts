@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { apiClient, type UserProfile } from '@/api/client'
+import { ApiError, apiClient, type UserProfile } from '@/api/client'
 import { routes } from '@/router'
 import { resetAuthStoreForTest, setAuthenticatedUser } from '@/shell/authStore'
 import NotificationChannelsView from '../views/NotificationChannelsView.vue'
@@ -57,7 +57,7 @@ describe('Notifications & Alerts Views (Channels, Rules, Digest, History/Receipt
     vi.restoreAllMocks()
   })
 
-  it('NotificationChannelsView supports all 5 channel types, hides stored secrets on edit, triggers test-send, and enforces 3 roles', async () => {
+  it('NotificationChannelsView renders 5-channel card grid, validates required fields, hides stored secrets on edit, triggers test-send, and enforces 3 roles', async () => {
     // readonly: sees masked channels, write actions gated by DisabledActionHint
     const roRouter = await makeTestRouter(readonlyUser, '/notifications/channels')
     vi.spyOn(apiClient, 'get').mockResolvedValueOnce({
@@ -67,6 +67,8 @@ describe('Notifications & Alerts Views (Channels, Rules, Digest, History/Receipt
 
     const roWrap = trackMount(NotificationChannelsView, roRouter)
     await flushPromises()
+    expect(roWrap.find('[data-testid="page-header"]').exists()).toBe(true)
+    expect(roWrap.find('[data-testid="notifications-subnav"]').exists()).toBe(true)
     expect(
       (roWrap.find('[data-testid="open-create-channel-btn"]').element as HTMLButtonElement).disabled,
     ).toBe(true)
@@ -76,7 +78,7 @@ describe('Notifications & Alerts Views (Channels, Rules, Digest, History/Receipt
     expect(roWrap.findAll('[data-testid="disabled-action-reason"]').length).toBeGreaterThan(0)
     roWrap.unmount()
 
-    // super_admin: sees all 5 channels, system_fault checkbox, edit never exposes stored token/password, test-send returns receipt
+    // super_admin: sees all 5 channels in card grid, validates required fields, edit never exposes stored token/password, test-send returns receipt
     const router = await makeTestRouter(adminUser, '/notifications/channels')
     vi.spyOn(apiClient, 'get').mockResolvedValue({
       items: MOCK_NOTIFICATION_CHANNELS,
@@ -115,15 +117,26 @@ describe('Notifications & Alerts Views (Channels, Rules, Digest, History/Receipt
     const wrapper = trackMount(NotificationChannelsView, router)
     await flushPromises()
 
+    expect(wrapper.find('[data-testid="channels-grid"]').exists()).toBe(true)
     for (const ch of MOCK_NOTIFICATION_CHANNELS) {
       expect(wrapper.find(`[data-testid="channel-row-${ch.id}"]`).exists()).toBe(true)
     }
 
-    // Create email SMTP channel
+    // Filter by pill
+    await wrapper.find('[data-testid="channel-pill-discord"]').trigger('click')
+    expect(wrapper.find('[data-testid="channel-row-ch_discord"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="channel-row-ch_tg"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="channel-pill-discord"]').trigger('click')
+
+    // Required field validation on create
     await wrapper.find('[data-testid="open-create-channel-btn"]').trigger('click')
     expect(wrapper.find('[data-testid="channel-system-fault-checkbox"]').exists()).toBe(true)
     await wrapper.find('[data-testid="channel-kind-select"]').setValue('email')
     await wrapper.find('[data-testid="channel-name-input"]').setValue('新 SMTP 邮件')
+    await wrapper.find('[data-testid="channel-submit-btn"]').trigger('submit')
+    expect(wrapper.find('[data-testid="channel-form-error"]').text()).toContain('请填写必填配置项')
+
+    // Complete required fields & submit
     await wrapper.find('[data-testid="channel-cfg-input-smtp_host"]').setValue('smtp.example.com')
     await wrapper.find('[data-testid="channel-cfg-input-username"]').setValue('bot@example.com')
     await wrapper.find('[data-testid="channel-cfg-input-password"]').setValue('smtp-secret-pass')
@@ -135,18 +148,23 @@ describe('Notifications & Alerts Views (Channels, Rules, Digest, History/Receipt
       expect(postSpy).toHaveBeenCalledWith(
         '/api/v1/notifications/channels',
         expect.objectContaining({
+          confirmationToken: 'ctok_notif_ch_1',
           body: expect.objectContaining({ kind: 'email', name: '新 SMTP 邮件' }),
         }),
       )
     })
     await flushPromises()
 
-    // Edit telegram channel: stored bot_token MUST NOT appear in plain text
+    // Edit telegram channel: stored bot_token MUST NOT appear in plain text; typing & closing wipes secret
     await wrapper.find('[data-testid="edit-channel-ch_tg"]').trigger('click')
     const botTokenInput = wrapper.find('[data-testid="channel-cfg-input-bot_token"]').element as HTMLInputElement
     expect(botTokenInput.value).toBe('')
     expect(botTokenInput.type).toBe('password')
     expect(wrapper.find('[data-testid="channel-edit-secret-notice"]').text()).toContain('永不明文回显')
+    await wrapper.find('[data-testid="channel-cfg-input-bot_token"]').setValue('typed-bot-token-to-wipe')
+    await wrapper.find('.cp-modal-dialog button[aria-label="关闭弹窗"]').trigger('click')
+    await wrapper.find('[data-testid="edit-channel-ch_tg"]').trigger('click')
+    expect((wrapper.find('[data-testid="channel-cfg-input-bot_token"]').element as HTMLInputElement).value).toBe('')
     await wrapper.find('.cp-modal-dialog button[aria-label="关闭弹窗"]').trigger('click')
 
     // Test-send trigger displays receipt
@@ -165,7 +183,7 @@ describe('Notifications & Alerts Views (Channels, Rules, Digest, History/Receipt
     mWrap.unmount()
   })
 
-  it('NotificationRulesView and NotificationDigestView configure event subscriptions, quiet hours, and daily digest', async () => {
+  it('NotificationRulesView and NotificationDigestView configure event subscriptions, quiet hours, and preserve safe inputs on failure', async () => {
     const rulesRouter = await makeTestRouter(memberUser, '/notifications/rules')
     vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
       if (path === '/api/v1/notifications/rules') return { items: MOCK_NOTIFICATION_RULES, pagination: PAGE_META } as never
@@ -202,29 +220,46 @@ describe('Notifications & Alerts Views (Channels, Rules, Digest, History/Receipt
     })
     rWrap.unmount()
 
-    // Digest view
+    // Digest view: preserves safe inputs on save failure, then succeeds on retry
     const digestRouter = await makeTestRouter(memberUser, '/notifications/digest')
-    const putSpy = vi.spyOn(apiClient, 'put').mockResolvedValue({
-      ...MOCK_NOTIFICATION_DIGEST,
-      send_time_local: '08:30',
-    } as never)
+    const putSpy = vi
+      .spyOn(apiClient, 'put')
+      .mockRejectedValueOnce(
+        new ApiError({
+          status: 500,
+          code: 'DIGEST_SAVE_FAILED',
+          message: '保存摘要配置失败',
+          requestId: 'req_digest_err',
+          retryable: true,
+        }),
+      )
+      .mockResolvedValueOnce({
+        ...MOCK_NOTIFICATION_DIGEST,
+        send_time_local: '08:30',
+        timezone: 'UTC',
+      } as never)
+
     const dWrap = trackMount(NotificationDigestView, digestRouter)
     await flushPromises()
     await dWrap.find('[data-testid="digest-time-input"]').setValue('08:30')
+    await dWrap.find('[data-testid="digest-timezone-select"]').setValue('UTC')
     await dWrap.find('[data-testid="digest-save-btn"]').trigger('submit')
+    await flushPromises()
 
+    // Safe user inputs remain intact after API failure
+    expect(dWrap.find('[data-testid="global-error-banner"]').exists()).toBe(true)
+    expect((dWrap.find('[data-testid="digest-time-input"]').element as HTMLInputElement).value).toBe('08:30')
+    expect((dWrap.find('[data-testid="digest-timezone-select"]').element as HTMLSelectElement).value).toBe('UTC')
+
+    await dWrap.find('[data-testid="digest-save-btn"]').trigger('submit')
     await vi.waitFor(() => {
-      expect(putSpy).toHaveBeenCalledWith(
-        '/api/v1/notifications/digest',
-        expect.objectContaining({
-          body: expect.objectContaining({ send_time_local: '08:30' }),
-        }),
-      )
+      expect(putSpy).toHaveBeenCalledTimes(2)
+      expect(dWrap.find('[data-testid="digest-notice"]').text()).toContain('08:30 (UTC)')
     })
     dWrap.unmount()
   })
 
-  it('NotificationHistoryView displays sent/deferred/failed receipts, redacts secrets in previews, filters by severity, acknowledges, and gates resend for readonly', async () => {
+  it('NotificationHistoryView displays expandable masked failure reasons, double-click guarded resend, unsubscribe, and readonly gating', async () => {
     const roRouter = await makeTestRouter(readonlyUser, '/notifications/history')
     vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
       if (path === '/api/v1/notifications/history') return { items: MOCK_NOTIFICATION_HISTORY, pagination: PAGE_META } as never
@@ -243,6 +278,11 @@ describe('Notifications & Alerts Views (Channels, Rules, Digest, History/Receipt
     expect(roWrap.text()).not.toContain('secret_jwt_token')
     expect(roWrap.text()).toContain('[REDACTED_BOT_TOKEN]')
 
+    // Expandable drawer displays redacted failure reason
+    await roWrap.find('[data-testid="expand-history-deliv_3"]').trigger('click')
+    expect(roWrap.find('[data-testid="history-expanded-deliv_3"]').text()).toContain('Bearer [REDACTED]')
+    expect(roWrap.find('[data-testid="history-expanded-deliv_3"]').text()).not.toContain('secret_jwt_token')
+
     // readonly resend is disabled with DisabledActionHint
     expect(
       (roWrap.find('[data-testid="resend-history-deliv_3"]').element as HTMLButtonElement).disabled,
@@ -254,24 +294,96 @@ describe('Notifications & Alerts Views (Channels, Rules, Digest, History/Receipt
     expect(roWrap.find('[data-testid="history-row-deliv_1"]').exists()).toBe(false)
     roWrap.unmount()
 
-    // member can acknowledge & resend
+    // member: acknowledge, double-click guarded resend, and unsubscribe
     const mRouter = await makeTestRouter(memberUser, '/notifications/history')
-    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({
-      status: 'queued',
-      status_url: '/api/v1/notifications/history/deliv_3',
-    } as never)
+    let resolveResend!: (val: unknown) => void
+    const resendPromise = new Promise((resolve) => {
+      resolveResend = resolve
+    })
+    const postSpy = vi.spyOn(apiClient, 'post').mockImplementation(async (path) => {
+      if (path === '/api/v1/notifications/history/{id}/resend') {
+        return resendPromise as never
+      }
+      if (path === '/api/v1/notifications/unsubscribe') {
+        return { unsubscribed: true } as never
+      }
+      throw new Error(`Unexpected POST ${String(path)}`)
+    })
+
     const mWrap = trackMount(NotificationHistoryView, mRouter)
     await flushPromises()
 
     await mWrap.find('[data-testid="ack-history-deliv_3"]').trigger('click')
     expect(mWrap.find('[data-testid="history-row-deliv_3"]').text()).toContain('已确认知悉')
 
+    // Rapid double click triggers only one resend request
     await mWrap.find('[data-testid="resend-history-deliv_3"]').trigger('click')
+    await mWrap.find('[data-testid="resend-history-deliv_3"]').trigger('click')
+    expect(postSpy).toHaveBeenCalledTimes(1)
+
+    resolveResend({
+      status: 'queued',
+      status_url: '/api/v1/notifications/history/deliv_3',
+    })
+    await flushPromises()
+    expect(mWrap.find('[data-testid="history-notice"]').text()).toContain('重新加入发件箱队列')
+
+    // Unsubscribe validation and submission
+    await mWrap.find('[data-testid="open-unsubscribe-btn"]').trigger('click')
+    await mWrap.find('[data-testid="unsub-token-input"]').setValue('short')
+    await mWrap.find('[data-testid="unsub-submit-btn"]').trigger('submit')
+    expect(mWrap.find('[data-testid="unsub-error"]').text()).toContain('至少为 16 个字符')
+
+    await mWrap.find('[data-testid="unsub-token-input"]').setValue('unsub_token_1234567890')
+    await mWrap.find('[data-testid="unsub-submit-btn"]').trigger('submit')
     await vi.waitFor(() => {
-      expect(postSpy).toHaveBeenCalledWith('/api/v1/notifications/history/{id}/resend', {
-        params: { path: { id: 'deliv_3' } },
+      expect(postSpy).toHaveBeenCalledWith('/api/v1/notifications/unsubscribe', {
+        body: { token: 'unsub_token_1234567890' },
       })
     })
     mWrap.unmount()
+  })
+
+  it('NotificationHistoryView clears unsubscribe token and error on modal close, cancel, and unmount (D-02)', async () => {
+    const router = await makeTestRouter(memberUser, '/notifications/history')
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
+      if (path === '/api/v1/notifications/history') {
+        return { items: MOCK_NOTIFICATION_HISTORY, pagination: PAGE_META } as never
+      }
+      if (path === '/api/v1/notifications/channels') {
+        return { items: MOCK_NOTIFICATION_CHANNELS, pagination: PAGE_META } as never
+      }
+      throw new Error(`Unexpected GET ${String(path)}`)
+    })
+
+    const wrapper = trackMount(NotificationHistoryView, router)
+    await flushPromises()
+
+    // 1. Trigger validation error & close via modal close button -> token & error cleared
+    await wrapper.find('[data-testid="open-unsubscribe-btn"]').trigger('click')
+    await wrapper.find('[data-testid="unsub-token-input"]').setValue('short_tok')
+    await wrapper.find('[data-testid="unsub-submit-btn"]').trigger('submit')
+    expect(wrapper.find('[data-testid="unsub-error"]').exists()).toBe(true)
+
+    await wrapper.find('.cp-modal-dialog button[aria-label="关闭弹窗"]').trigger('click')
+    await wrapper.find('[data-testid="open-unsubscribe-btn"]').trigger('click')
+    expect((wrapper.find('[data-testid="unsub-token-input"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.find('[data-testid="unsub-error"]').exists()).toBe(false)
+
+    // 2. Type secret token & click Cancel button -> token & error cleared
+    await wrapper.find('[data-testid="unsub-token-input"]').setValue('sensitive_unsub_token_9999')
+    await wrapper.find('[data-testid="unsub-cancel-btn"]').trigger('click')
+    await wrapper.find('[data-testid="open-unsubscribe-btn"]').trigger('click')
+    expect((wrapper.find('[data-testid="unsub-token-input"]').element as HTMLInputElement).value).toBe('')
+    expect(wrapper.find('[data-testid="unsub-error"]').exists()).toBe(false)
+
+    // 3. Type secret token & unmount -> onBeforeUnmount wipes token cleanly
+    await wrapper.find('[data-testid="unsub-token-input"]').setValue('unmount_wipe_token_123456')
+    const vmState = wrapper.vm as unknown as {
+      $: { setupState: { unsubForm: { token: string }; unsubError: string } }
+    }
+    wrapper.unmount()
+    expect(vmState.$.setupState.unsubForm.token).toBe('')
+    expect(vmState.$.setupState.unsubError).toBe('')
   })
 })

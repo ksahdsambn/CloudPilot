@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import ComputeModal from '../components/ComputeModal.vue'
+import { getInstanceRegionLabel } from '../components/instanceCard'
 import { computeApi } from '../api'
 import { COMMON_LIGHTSAIL_REGIONS, copyToClipboard, downloadTextFile, formatUtcDateTime } from '../helpers'
 import '../compute.css'
@@ -60,6 +63,8 @@ const renameBusy = ref(false)
 const deleteOpen = ref(false)
 const deleteTarget = ref<ApiSchemas['SshKeyItem'] | null>(null)
 const deleteBusy = ref(false)
+
+const currentPageNumber = computed(() => cursorHistory.value.length + 1)
 
 async function loadKeys(cursor?: string, isManualRefresh = false) {
   if (isManualRefresh) refreshing.value = true
@@ -213,25 +218,43 @@ async function goPrevPage() {
 onMounted(() => {
   void loadKeys()
 })
+
+onBeforeUnmount(() => {
+  pemContent.value = ''
+  pemKeyName.value = ''
+  pemModalOpen.value = false
+})
 </script>
 
 <template>
-  <div class="cp-compute-page" data-testid="ssh-keys-view">
-    <header class="cp-compute-header">
-      <div class="cp-compute-title-group">
-        <h1>SSH 密钥管理</h1>
-        <p class="cp-compute-subtitle">
-          按用户与区域严格隔离；新生成私钥仅允许创建者一次性下载，下载后服务端立即清除且永不再次回显。
-        </p>
-      </div>
-      <div class="cp-compute-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="密钥列表" />
-        <button type="button" class="cp-btn cp-btn-sm" :disabled="refreshing" @click="loadKeys(currentCursor, true)">
-          {{ refreshing ? '刷新中…' : '↻ 刷新' }}
+  <div class="cp-page cp-compute-page" data-testid="ssh-keys-view">
+    <PageHeader
+      title="SSH 密钥管理"
+      :count="pagination.total_count ?? keys.length"
+      subtitle="按用户与区域严格隔离；新生成私钥仅允许创建者一次性下载，下载后服务端立即清除。"
+      show-bell-link
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn cp-btn-icon"
+          :disabled="refreshing"
+          aria-label="刷新 SSH 密钥"
+          @click="loadKeys(currentCursor, true)"
+        >
+          <CpIcon name="refresh" :size="18" />
         </button>
-        <button type="button" class="cp-btn cp-btn-sm" data-testid="export-ssh-keys-btn" @click="handleExportMetadata">
-          导出公钥清单 JSON
+
+        <button
+          type="button"
+          class="cp-btn"
+          data-testid="export-ssh-keys-btn"
+          @click="handleExportMetadata"
+        >
+          <CpIcon name="download" :size="16" />
+          <span>导出公钥清单</span>
         </button>
+
         <DisabledActionHint
           id="ssh-create-hint"
           :disabled="!canWrite"
@@ -240,18 +263,19 @@ onMounted(() => {
           <template #default="{ describedBy, disabled }">
             <button
               type="button"
-              class="cp-btn cp-btn-primary"
+              class="cp-btn cp-btn-primary cp-btn-hero"
               :disabled="disabled"
               :aria-describedby="describedBy"
               data-testid="create-ssh-key-btn"
               @click="createOpen = true"
             >
-              ＋ 生成或导入 SSH 密钥
+              <CpIcon name="plus" :size="18" />
+              <span>生成或导入 SSH 密钥</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" :allow-retry="Boolean(localError?.retryable)" @retry="loadKeys(currentCursor, true)" @dismiss="localError = null" />
 
@@ -259,37 +283,56 @@ onMounted(() => {
       {{ notice }}
     </div>
 
-    <section class="cp-card" aria-label="区域筛选">
-      <div class="cp-row-actions">
-        <label for="ssh-region-filter" style="font-size: 13px; font-weight: 600;">按区域筛选：</label>
+    <!-- Region filter bar -->
+    <div class="cp-ssh-filter-bar">
+      <div class="cp-field-group" style="max-width: 260px;">
+        <label for="ssh-region-filter" class="sr-only">按区域筛选</label>
         <select
           id="ssh-region-filter"
           v-model="regionFilter"
           class="cp-select"
-          style="width: auto; min-width: 200px;"
+          aria-label="按区域筛选"
           data-testid="ssh-region-filter"
           @change="cursorHistory = []; loadKeys(undefined, true)"
         >
           <option value="">全部区域</option>
-          <option v-for="r in COMMON_LIGHTSAIL_REGIONS" :key="r.id" :value="r.id">{{ r.name }} ({{ r.id }})</option>
+          <option v-for="r in COMMON_LIGHTSAIL_REGIONS" :key="r.id" :value="r.id">
+            {{ r.name }} ({{ r.id }})
+          </option>
         </select>
       </div>
-    </section>
+    </div>
 
-    <section class="cp-card" aria-label="SSH 密钥列表">
-      <div v-if="loading" class="cp-loading-box" role="status">正在加载 SSH 密钥…</div>
-      <div v-else-if="keys.length === 0" class="cp-empty-state" data-testid="ssh-keys-empty">
-        当前区域下暂无 SSH 密钥。
+    <div v-if="loading" class="cp-table-card" style="padding: 20px;" role="status" aria-label="正在加载 SSH 密钥">
+      <div class="cp-form-stack">
+        <div v-for="n in 4" :key="n" class="cp-skeleton-row" />
       </div>
-      <template v-else>
+    </div>
+
+    <EmptyState
+      v-else-if="keys.length === 0"
+      icon="key"
+      title="当前区域下暂无 SSH 密钥"
+      description="可生成平台托管的一次性私钥对，或导入您自己的 OpenSSH 公钥。"
+      data-testid="ssh-keys-empty"
+    >
+      <template #actions>
+        <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="createOpen = true">
+          ＋ 生成或导入 SSH 密钥
+        </button>
+      </template>
+    </EmptyState>
+
+    <template v-else>
+      <section class="cp-table-card" aria-label="SSH 密钥列表">
         <div class="cp-table-wrap">
           <table class="cp-table" data-testid="ssh-keys-table">
             <thead>
               <tr>
-                <th>名称 / 默认标记</th>
+                <th>名称 / 平台适用</th>
                 <th>区域</th>
-                <th>指纹</th>
-                <th>引用实例数</th>
+                <th>公钥指纹</th>
+                <th>引用实例</th>
                 <th>一次性私钥状态</th>
                 <th>操作</th>
               </tr>
@@ -297,13 +340,31 @@ onMounted(() => {
             <tbody>
               <tr v-for="k in keys" :key="k.id" :data-testid="`ssh-key-row-${k.id}`">
                 <td>
-                  <strong>{{ k.name }}</strong>
-                  <span v-if="k.is_default" class="cp-badge cp-badge-primary" style="margin-left: 6px;">默认密钥</span>
-                  <div class="cp-field-help">{{ formatUtcDateTime(k.created_at) }}</div>
+                  <div class="cp-row-actions">
+                    <CpIcon name="key" :size="16" style="color: var(--cp-primary);" />
+                    <strong>{{ k.name }}</strong>
+                    <span v-if="k.is_default" class="cp-badge cp-badge-primary">默认密钥</span>
+                  </div>
+                  <div class="cp-field-help cp-num">Linux / Unix · {{ formatUtcDateTime(k.created_at) }}</div>
                 </td>
-                <td>{{ k.region }}</td>
-                <td><code>{{ k.fingerprint }}</code></td>
-                <td>{{ k.referenced_instance_count }} 台</td>
+                <td>
+                  <div>{{ getInstanceRegionLabel(k.region) }}</div>
+                  <div class="cp-field-help cp-mono">{{ k.region }}</div>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <code>{{ k.fingerprint }}</code>
+                    <button
+                      type="button"
+                      class="cp-btn cp-btn-sm cp-btn-ghost"
+                      aria-label="复制指纹"
+                      @click="copyToClipboard(k.fingerprint, '密钥指纹')"
+                    >
+                      <CpIcon name="copy" :size="14" />
+                    </button>
+                  </div>
+                </td>
+                <td class="cp-num">{{ k.referenced_instance_count }} 台</td>
                 <td>
                   <span v-if="k.private_download_available" class="cp-badge cp-badge-warning">
                     待一次性下载
@@ -358,32 +419,39 @@ onMounted(() => {
           </table>
         </div>
 
-        <div class="cp-mobile-cards">
+        <div class="cp-mobile-cards" style="padding: 12px;">
           <article v-for="k in keys" :key="k.id" class="cp-mobile-card">
             <div class="cp-mobile-card-row">
               <strong>{{ k.name }}</strong>
-              <span class="cp-badge">{{ k.region }}</span>
+              <span class="cp-badge">{{ getInstanceRegionLabel(k.region) }}</span>
             </div>
-            <div class="cp-field-help">指纹：<code>{{ k.fingerprint }}</code> · 引用：{{ k.referenced_instance_count }} 台</div>
+            <div class="cp-field-help">指纹：<code>{{ k.fingerprint }}</code></div>
+            <div class="cp-field-help cp-num">引用实例：{{ k.referenced_instance_count }} 台</div>
             <div class="cp-row-actions">
               <button v-if="k.private_download_available" type="button" class="cp-btn cp-btn-sm cp-btn-warning" :disabled="isReadonly" @click="handleDownloadPrivate(k)">
                 下载一次性私钥
               </button>
               <button type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly || k.is_default" @click="handleSetDefault(k)">设为默认</button>
+              <button type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly" @click="openRename(k)">重命名</button>
               <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="isReadonly" @click="promptDelete(k)">删除</button>
             </div>
           </article>
         </div>
+      </section>
 
-        <div class="cp-pagination-bar">
-          <span class="cp-field-help">当前 {{ keys.length }} 条记录</span>
-          <div class="cp-row-actions">
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="cursorHistory.length === 0" @click="goPrevPage">上一页</button>
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="!pagination.has_more" @click="goNextPage">下一页</button>
-          </div>
+      <footer class="cp-pagination">
+        <span class="cp-field-help cp-num">当前 {{ keys.length }} 条密钥</span>
+        <div class="cp-pagination-pages">
+          <button type="button" class="cp-pagination-btn" :disabled="cursorHistory.length === 0" aria-label="上一页" @click="goPrevPage">
+            <CpIcon name="chevron-left" :size="16" />
+          </button>
+          <span class="cp-pagination-btn is-active" aria-current="page">{{ currentPageNumber }}</span>
+          <button type="button" class="cp-pagination-btn" :disabled="!pagination.has_more" aria-label="下一页" @click="goNextPage">
+            <CpIcon name="chevron-right" :size="16" />
+          </button>
         </div>
-      </template>
-    </section>
+      </footer>
+    </template>
 
     <!-- Create / Import Modal -->
     <ComputeModal :open="createOpen" title="生成或导入 SSH 密钥" @close="createOpen = false">
@@ -431,7 +499,7 @@ onMounted(() => {
     </ComputeModal>
 
     <!-- One-time PEM Modal -->
-    <ComputeModal :open="pemModalOpen" :title="`一次性私钥下载：${pemKeyName}`" @close="pemModalOpen = false; pemContent = ''">
+    <ComputeModal :open="pemModalOpen" :title="`一次性私钥下载：${pemKeyName}`" @close="pemModalOpen = false; pemContent = ''; pemKeyName = ''">
       <div class="cp-form-stack" data-testid="ssh-pem-modal">
         <div class="cp-notice-box cp-notice-warning">
           <strong>重要安全提示：</strong> 此私钥仅在此弹窗展示一次，服务端已清除存储材料；请立即下载或复制保存。
@@ -447,7 +515,7 @@ onMounted(() => {
           >
             保存为 .pem 文件
           </button>
-          <button type="button" class="cp-btn" @click="pemModalOpen = false; pemContent = ''">关闭并清除视图</button>
+          <button type="button" class="cp-btn" @click="pemModalOpen = false; pemContent = ''; pemKeyName = ''">关闭并清除视图</button>
         </div>
       </div>
     </ComputeModal>
@@ -487,3 +555,10 @@ onMounted(() => {
   </div>
 </template>
 
+<style scoped>
+.cp-ssh-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+</style>

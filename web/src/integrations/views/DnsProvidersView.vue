@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
-import { announceStatus, useAuthStore } from '@/shell/authStore'
+import CpIcon from '@/components/CpIcon.vue'
+import { announceStatus, markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import DnsNavTabs from '../components/DnsNavTabs.vue'
 import IntegrationsModal from '../components/IntegrationsModal.vue'
 import { acquireConfirmationToken, integrationsApi } from '../api'
@@ -22,14 +24,15 @@ const auth = useAuthStore()
 const isAdmin = computed(() => auth.isSuperAdmin.value)
 
 const loading = ref(true)
-const updatedAt = ref<string | null>(null)
+const refreshing = ref(false)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
+let loadSeq = 0
 
 const providers = ref<ApiSchemas['DnsProvider'][]>([])
 const kindFilter = ref<'' | DnsProviderKind>('')
 const testingId = ref<string | null>(null)
-const testResults = ref<Record<string, { ok: boolean; error?: string | null }>>({})
+const testResults = ref<Record<string, { ok: boolean; error?: string | null; testedAt: string }>>({})
 
 // Create / Edit modal state
 const modalOpen = ref(false)
@@ -52,10 +55,29 @@ const deleteBusy = ref(false)
 
 const currentMeta = computed(() => DNS_PROVIDER_META[form.kind])
 
+const baseProviders = computed(() =>
+  isAdmin.value ? providers.value : providers.value.filter((p) => p.enabled),
+)
+
 const visibleProviders = computed(() => {
-  const list = isAdmin.value ? providers.value : providers.value.filter((p) => p.enabled)
-  if (!kindFilter.value) return list
-  return list.filter((p) => p.kind === kindFilter.value)
+  if (!kindFilter.value) return baseProviders.value
+  return baseProviders.value.filter((p) => p.kind === kindFilter.value)
+})
+
+const kindCounts = computed(() => {
+  const counts: Record<DnsProviderKind, number> = {
+    cloudflare: 0,
+    route53: 0,
+    alidns: 0,
+    dnspod: 0,
+    custom_webhook: 0,
+  }
+  for (const p of baseProviders.value) {
+    if (p.kind in counts) {
+      counts[p.kind] += 1
+    }
+  }
+  return counts
 })
 
 function resetCredentialInputs(kind: DnsProviderKind) {
@@ -76,16 +98,16 @@ function handleKindChange(kind: DnsProviderKind) {
   resetCredentialInputs(kind)
 }
 
-function openCreateModal() {
+function openCreateModal(initialKind: DnsProviderKind = 'cloudflare') {
   if (!isAdmin.value) return
   modalMode.value = 'create'
   editingProvider.value = null
   form.name = ''
-  form.kind = 'cloudflare'
+  form.kind = initialKind
   form.endpoint_url = ''
   form.enabled = true
   formError.value = ''
-  resetCredentialInputs('cloudflare')
+  resetCredentialInputs(initialKind)
   modalOpen.value = true
 }
 
@@ -103,17 +125,35 @@ function openEditModal(provider: ApiSchemas['DnsProvider']) {
   modalOpen.value = true
 }
 
-async function loadProviders() {
-  loading.value = true
+function closeProviderModal() {
+  modalOpen.value = false
+  editingProvider.value = null
+  formError.value = ''
+  form.endpoint_url = ''
+  resetCredentialInputs(form.kind)
+}
+
+async function loadProviders(isRefresh = false) {
+  const seq = ++loadSeq
+  if (isRefresh && providers.value.length > 0) {
+    refreshing.value = true
+  } else {
+    loading.value = true
+  }
   localError.value = null
   try {
     const res = await integrationsApi.listDnsProviders({ limit: 100, sort_by: 'name', sort_dir: 'asc' })
+    if (seq !== loadSeq) return
     providers.value = res.items
-    updatedAt.value = new Date().toISOString()
+    markDataFresh()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -182,8 +222,9 @@ async function handleSaveProvider() {
       providers.value = [...providers.value, created]
       notice.value = `已新增 DNS 服务商「${created.name}」。`
     }
+    markDataFresh()
     announceStatus(notice.value, 'polite')
-    modalOpen.value = false
+    closeProviderModal()
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
@@ -197,13 +238,14 @@ async function handleTestProvider(provider: ApiSchemas['DnsProvider']) {
   localError.value = null
   try {
     const res = await integrationsApi.testDnsProvider(provider.id)
+    const testedAt = new Date().toISOString()
     testResults.value = {
       ...testResults.value,
-      [provider.id]: res,
+      [provider.id]: { ...res, testedAt },
     }
     providers.value = providers.value.map((p) =>
       p.id === provider.id
-        ? { ...p, last_tested_at: new Date().toISOString(), last_test_ok: res.ok }
+        ? { ...p, last_tested_at: testedAt, last_test_ok: res.ok }
         : p,
     )
     notice.value = res.ok
@@ -211,7 +253,13 @@ async function handleTestProvider(provider: ApiSchemas['DnsProvider']) {
       : `DNS 服务商「${provider.name}」连接测试失败：${res.error || '未知错误'}`
     announceStatus(notice.value, res.ok ? 'polite' : 'assertive')
   } catch (err) {
-    if (err instanceof ApiError) localError.value = err
+    if (err instanceof ApiError) {
+      testResults.value = {
+        ...testResults.value,
+        [provider.id]: { ok: false, error: err.message, testedAt: new Date().toISOString() },
+      }
+      localError.value = err
+    }
   } finally {
     testingId.value = null
   }
@@ -251,29 +299,35 @@ function maskedEntries(provider: ApiSchemas['DnsProvider']): [string, string][] 
 }
 
 onMounted(() => {
-  void loadProviders()
+  void loadProviders(false)
+})
+
+onBeforeUnmount(() => {
+  form.endpoint_url = ''
+  resetCredentialInputs(form.kind)
 })
 </script>
 
 <template>
-  <section class="cp-int-page" data-testid="dns-providers-view">
-    <header class="cp-int-header">
-      <div class="cp-int-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="适配器刷新" />
-        <h1>DNS 服务商适配器</h1>
-        <p class="cp-int-subtitle">
-          配置 Cloudflare、AWS Route 53、阿里云 DNS、腾讯云 DNSPod 与自定义 DNS Webhook 适配器；凭据与通知 Webhook 严格隔离。
-        </p>
-      </div>
-      <div class="cp-int-actions">
+  <section class="cp-page" data-testid="dns-providers-view">
+    <PageHeader
+      title="DNS 服务商"
+      :count="visibleProviders.length"
+      :count-label="`共 ${visibleProviders.length} 个 DNS 服务商`"
+      subtitle="配置 Cloudflare、AWS Route 53、阿里云 DNS、腾讯云 DNSPod 与自定义 DNS Webhook 适配器；凭据与通知 Webhook 严格隔离。"
+      show-bell-link
+    >
+      <template #actions>
         <button
           type="button"
           class="cp-btn"
           data-testid="refresh-dns-providers-btn"
-          :disabled="loading"
-          @click="loadProviders"
+          :disabled="loading || refreshing"
+          :aria-busy="refreshing"
+          @click="loadProviders(true)"
         >
-          ↻ 刷新
+          <CpIcon name="refresh" :size="16" />
+          <span>{{ refreshing ? '刷新中…' : '刷新' }}</span>
         </button>
         <DisabledActionHint
           id="create-dns-provider-hint"
@@ -284,205 +338,229 @@ onMounted(() => {
           <template #default="{ describedBy, title, disabled }">
             <button
               type="button"
-              class="cp-btn cp-btn-primary"
+              class="cp-btn cp-btn-hero cp-btn-primary"
               data-testid="open-create-dns-provider-btn"
               :disabled="disabled"
               :aria-describedby="describedBy"
               :title="title"
-              @click="openCreateModal"
+              @click="openCreateModal(kindFilter || 'cloudflare')"
             >
-              + 新增 DNS 服务商
+              <CpIcon name="plus" :size="18" />
+              <span>新增 DNS 服务商</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
 
-    <DnsNavTabs />
+      <template #below>
+        <DnsNavTabs />
+      </template>
+    </PageHeader>
 
-    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadProviders" />
+    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadProviders(true)" />
 
     <div v-if="notice" class="cp-notice-box cp-notice-success" role="status" aria-live="polite" data-testid="dns-providers-notice">
       {{ notice }}
     </div>
 
-    <div class="cp-card">
-      <div class="cp-filter-bar">
-        <div class="cp-filter-item">
-          <label for="dns-provider-kind-filter">按适配器类型筛选</label>
-          <select
-            id="dns-provider-kind-filter"
-            v-model="kindFilter"
-            class="cp-select"
-            data-testid="dns-provider-kind-filter"
-          >
-            <option value="">全部 5 种适配器</option>
-            <option v-for="k in DNS_PROVIDER_KINDS" :key="k" :value="k">
-              {{ DNS_PROVIDER_META[k].label }}
-            </option>
-          </select>
-        </div>
-        <div class="cp-chip-list" aria-label="支持的 DNS 适配器类型">
-          <span v-for="k in DNS_PROVIDER_KINDS" :key="k" class="cp-badge">
-            {{ DNS_PROVIDER_META[k].shortLabel }}
-          </span>
-        </div>
-      </div>
-    </div>
-
-    <div v-if="loading" class="cp-card" aria-busy="true" data-testid="dns-providers-loading">
-      <div class="cp-skeleton-line" style="width: 45%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 90%; margin-bottom: 8px" />
-      <div class="cp-skeleton-line" style="width: 75%" />
-    </div>
-
-    <div v-else-if="visibleProviders.length === 0" class="cp-card cp-empty-state" data-testid="dns-providers-empty">
-      <p>暂无已配置的 DNS 服务商适配器。</p>
-      <button
-        v-if="isAdmin"
-        type="button"
-        class="cp-btn cp-btn-primary"
-        @click="openCreateModal"
-      >
-        接入首个 DNS 服务商
-      </button>
-    </div>
-
-    <template v-else>
-      <div class="cp-card cp-table-wrap">
-        <table class="cp-table" aria-label="DNS 服务商列表">
-          <thead>
-            <tr>
-              <th>服务商名称</th>
-              <th>适配器类型</th>
-              <th>状态</th>
-              <th v-if="isAdmin">脱敏凭据 / 端点</th>
-              <th>最近连接校验</th>
-              <th v-if="isAdmin">操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="p in visibleProviders"
-              :key="p.id"
-              :data-testid="`dns-provider-row-${p.id}`"
-            >
-              <td>
-                <strong>{{ p.name }}</strong>
-                <div class="cp-field-help">ID: <code>{{ p.id }}</code></div>
-              </td>
-              <td>
-                <span class="cp-badge cp-badge-primary">{{ DNS_PROVIDER_META[p.kind]?.label ?? p.kind }}</span>
-              </td>
-              <td>
-                <span :class="p.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
-                  {{ p.enabled ? '✓ 已启用' : '已停用' }}
-                </span>
-              </td>
-              <td v-if="isAdmin">
-                <div v-if="p.endpoint_url" class="cp-field-help">
-                  端点：<code>{{ p.endpoint_url }}</code>
-                </div>
-                <div v-if="maskedEntries(p).length > 0" class="cp-chip-list">
-                  <span v-for="[k, v] in maskedEntries(p)" :key="k" class="cp-badge">
-                    {{ k }}={{ v }}
-                  </span>
-                </div>
-                <span v-else class="cp-field-help">凭据已加密保存</span>
-              </td>
-              <td>
-                <span
-                  v-if="p.last_test_ok === true"
-                  class="cp-badge cp-badge-success"
-                >
-                  ✓ 连接正常
-                </span>
-                <span
-                  v-else-if="p.last_test_ok === false"
-                  class="cp-badge cp-badge-danger"
-                >
-                  ✕ 测试失败
-                </span>
-                <span v-else class="cp-badge">未测试</span>
-                <div class="cp-field-help">{{ formatUtcDateTime(p.last_tested_at) }}</div>
-                <div
-                  v-if="testResults[p.id] && !testResults[p.id]?.ok && testResults[p.id]?.error"
-                  class="cp-field-error"
-                >
-                  {{ testResults[p.id]?.error }}
-                </div>
-              </td>
-              <td v-if="isAdmin">
-                <div class="cp-row-actions">
-                  <button
-                    type="button"
-                    class="cp-btn cp-btn-sm"
-                    :data-testid="`test-dns-provider-${p.id}`"
-                    :disabled="testingId === p.id"
-                    @click="handleTestProvider(p)"
-                  >
-                    {{ testingId === p.id ? '测试中…' : '测试连接' }}
-                  </button>
-                  <button
-                    type="button"
-                    class="cp-btn cp-btn-sm"
-                    :data-testid="`edit-dns-provider-${p.id}`"
-                    @click="openEditModal(p)"
-                  >
-                    编辑
-                  </button>
-                  <button
-                    type="button"
-                    class="cp-btn cp-btn-sm cp-btn-danger"
-                    :data-testid="`delete-dns-provider-${p.id}`"
-                    @click="deleteTarget = p"
-                  >
-                    删除
-                  </button>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div class="cp-mobile-cards" aria-label="DNS 服务商卡片列表">
-        <article
-          v-for="p in visibleProviders"
-          :key="`m-${p.id}`"
-          class="cp-mobile-card"
+    <!-- Adapter type pills + select filter -->
+    <div class="cp-int-toolbar">
+      <div class="cp-filter-pills" role="group" aria-label="按适配器类型快速筛选">
+        <button
+          type="button"
+          class="cp-filter-pill"
+          :class="{ 'is-active': kindFilter === '' }"
+          :aria-pressed="kindFilter === ''"
+          @click="kindFilter = ''"
         >
-          <div class="cp-mobile-card-row">
-            <strong>{{ p.name }}</strong>
-            <span class="cp-badge cp-badge-primary">{{ DNS_PROVIDER_META[p.kind]?.shortLabel ?? p.kind }}</span>
-          </div>
-          <div class="cp-mobile-card-row">
-            <span>状态</span>
-            <span :class="p.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
-              {{ p.enabled ? '✓ 已启用' : '已停用' }}
-            </span>
-          </div>
-          <div v-if="isAdmin" class="cp-row-actions">
-            <button
-              type="button"
-              class="cp-btn cp-btn-sm"
-              :disabled="testingId === p.id"
-              @click="handleTestProvider(p)"
-            >
-              {{ testingId === p.id ? '测试中…' : '测试连接' }}
-            </button>
-            <button type="button" class="cp-btn cp-btn-sm" @click="openEditModal(p)">编辑</button>
-            <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" @click="deleteTarget = p">删除</button>
-          </div>
-        </article>
+          <span>全部适配器</span>
+          <span class="cp-num">{{ baseProviders.length }}</span>
+        </button>
+        <button
+          v-for="k in DNS_PROVIDER_KINDS"
+          :key="k"
+          type="button"
+          class="cp-filter-pill"
+          :class="{ 'is-active': kindFilter === k }"
+          :aria-pressed="kindFilter === k"
+          :data-testid="`dns-provider-pill-${k}`"
+          @click="kindFilter = kindFilter === k ? '' : k"
+        >
+          <span>{{ DNS_PROVIDER_META[k].shortLabel }}</span>
+          <span class="cp-num">{{ kindCounts[k] }}</span>
+        </button>
       </div>
-    </template>
+
+      <div class="cp-int-filter-select-wrap">
+        <label for="dns-provider-kind-filter" class="sr-only">按适配器类型筛选</label>
+        <select
+          id="dns-provider-kind-filter"
+          v-model="kindFilter"
+          class="cp-select"
+          data-testid="dns-provider-kind-filter"
+        >
+          <option value="">全部 5 种适配器</option>
+          <option v-for="k in DNS_PROVIDER_KINDS" :key="k" :value="k">
+            {{ DNS_PROVIDER_META[k].label }}
+          </option>
+        </select>
+      </div>
+    </div>
+
+    <div v-if="loading" class="cp-skeleton-grid" aria-busy="true" data-testid="dns-providers-loading">
+      <div v-for="idx in 3" :key="idx" class="cp-skeleton-card">
+        <div class="cp-skeleton-line" style="width: 52%" />
+        <div class="cp-skeleton-line" style="width: 85%" />
+        <div class="cp-skeleton-line" style="width: 68%" />
+      </div>
+    </div>
+
+    <EmptyState
+      v-else-if="visibleProviders.length === 0"
+      icon="dns"
+      :title="kindFilter ? `暂无「${DNS_PROVIDER_META[kindFilter].label}」服务商` : '暂无已配置的 DNS 服务商'"
+      :description="kindFilter ? '可切换筛选查看其他适配器，或直接接入该类型服务商。' : '支持 Cloudflare、Route 53、AliDNS、DNSPod 与自定义签名 Webhook。'"
+      data-testid="dns-providers-empty"
+    >
+      <template #actions>
+        <button v-if="kindFilter" type="button" class="cp-btn" @click="kindFilter = ''">
+          查看全部适配器
+        </button>
+        <button
+          v-if="isAdmin"
+          type="button"
+          class="cp-btn cp-btn-primary"
+          @click="openCreateModal(kindFilter || 'cloudflare')"
+        >
+          接入 DNS 服务商
+        </button>
+      </template>
+    </EmptyState>
+
+    <div v-else class="cp-grid-cards" data-testid="dns-providers-grid" aria-label="DNS 服务商卡片列表">
+      <article
+        v-for="p in visibleProviders"
+        :key="p.id"
+        class="cp-card cp-int-entity-card"
+        :data-testid="`dns-provider-row-${p.id}`"
+      >
+        <div class="cp-int-card-head">
+          <div class="cp-int-card-identity">
+            <span class="cp-int-card-icon" aria-hidden="true">
+              <CpIcon :name="p.kind === 'custom_webhook' ? 'bolt' : 'dns'" :size="20" />
+            </span>
+            <div class="cp-int-card-title-wrap">
+              <h2 class="cp-int-card-title">{{ p.name }}</h2>
+              <div class="cp-int-card-meta">
+                <span class="cp-badge cp-badge-primary">{{ DNS_PROVIDER_META[p.kind]?.label ?? p.kind }}</span>
+                <span :class="p.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
+                  <span class="cp-status-dot" :class="p.enabled ? 'cp-status-dot--success' : 'cp-status-dot--neutral'" />
+                  {{ p.enabled ? '已启用' : '已停用' }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <p class="cp-field-help cp-int-card-desc">
+          {{ DNS_PROVIDER_META[p.kind]?.description }}
+        </p>
+
+        <div class="cp-int-card-panel">
+          <div class="cp-int-kv-row">
+            <span class="cp-int-kv-label">实例 ID</span>
+            <code class="cp-int-breakable">{{ p.id }}</code>
+          </div>
+          <template v-if="isAdmin">
+            <div v-if="p.endpoint_url" class="cp-int-kv-row">
+              <span class="cp-int-kv-label">Webhook 端点</span>
+              <code class="cp-int-breakable">{{ p.endpoint_url }}</code>
+            </div>
+            <div class="cp-int-kv-row">
+              <span class="cp-int-kv-label">脱敏凭据</span>
+              <div v-if="maskedEntries(p).length > 0" class="cp-chip-list">
+                <span v-for="[k, v] in maskedEntries(p)" :key="k" class="cp-badge cp-mono">
+                  {{ k }}={{ v }}
+                </span>
+              </div>
+              <span v-else class="cp-field-help">凭据已加密保存</span>
+            </div>
+          </template>
+          <div class="cp-int-kv-row">
+            <span class="cp-int-kv-label">连接状态</span>
+            <div class="cp-int-test-status">
+              <span
+                v-if="p.last_test_ok === true"
+                class="cp-badge cp-badge-success"
+              >
+                ✓ 连接正常
+              </span>
+              <span
+                v-else-if="p.last_test_ok === false"
+                class="cp-badge cp-badge-danger"
+              >
+                ✕ 测试失败
+              </span>
+              <span v-else class="cp-badge">未测试</span>
+              <span class="cp-field-help cp-num">{{ formatUtcDateTime(p.last_tested_at) }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-if="testResults[p.id]"
+          class="cp-notice-box"
+          :class="testResults[p.id]?.ok ? 'cp-notice-success' : 'cp-notice-danger'"
+          role="status"
+          :data-testid="`dns-provider-test-feedback-${p.id}`"
+        >
+          <template v-if="testResults[p.id]?.ok">
+            ✓ 最近连接校验通过（{{ formatUtcDateTime(testResults[p.id]?.testedAt) }}）
+          </template>
+          <template v-else>
+            ✕ 连接校验失败：{{ testResults[p.id]?.error || '请检查凭据或网络白名单' }}
+          </template>
+        </div>
+
+        <div v-if="isAdmin" class="cp-int-card-footer">
+          <button
+            type="button"
+            class="cp-btn cp-btn-sm cp-btn-primary"
+            :data-testid="`test-dns-provider-${p.id}`"
+            :disabled="testingId === p.id"
+            :aria-busy="testingId === p.id"
+            @click="handleTestProvider(p)"
+          >
+            <CpIcon name="bolt" :size="15" />
+            <span>{{ testingId === p.id ? '测试中…' : '测试连接' }}</span>
+          </button>
+          <button
+            type="button"
+            class="cp-btn cp-btn-sm"
+            :data-testid="`edit-dns-provider-${p.id}`"
+            @click="openEditModal(p)"
+          >
+            <CpIcon name="edit" :size="15" />
+            <span>编辑</span>
+          </button>
+          <button
+            type="button"
+            class="cp-btn cp-btn-sm cp-btn-danger"
+            :data-testid="`delete-dns-provider-${p.id}`"
+            @click="deleteTarget = p"
+          >
+            <CpIcon name="trash" :size="15" />
+            <span>删除</span>
+          </button>
+        </div>
+      </article>
+    </div>
 
     <IntegrationsModal
       :open="modalOpen"
       :title="modalMode === 'create' ? '新增 DNS 服务商适配器' : `编辑 DNS 服务商：${editingProvider?.name ?? ''}`"
       wide
-      @close="modalOpen = false"
+      @close="closeProviderModal"
     >
       <form class="cp-form-stack" @submit.prevent="handleSaveProvider">
         <div class="cp-grid-2">
@@ -561,7 +639,7 @@ onMounted(() => {
         <p v-if="formError" class="cp-field-error" role="alert">{{ formError }}</p>
 
         <div class="cp-row-actions" style="justify-content: flex-end">
-          <button type="button" class="cp-btn" @click="modalOpen = false">取消</button>
+          <button type="button" class="cp-btn" @click="closeProviderModal">取消</button>
           <button
             type="submit"
             class="cp-btn cp-btn-primary"
@@ -588,3 +666,119 @@ onMounted(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.cp-int-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cp-int-filter-select-wrap {
+  min-width: 220px;
+}
+
+.cp-int-entity-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cp-int-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cp-int-card-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cp-int-card-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--cp-primary-bg);
+  color: var(--cp-primary-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cp-int-card-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cp-int-card-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  color: var(--cp-text);
+  overflow-wrap: anywhere;
+}
+
+.cp-int-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cp-int-card-desc {
+  margin: 0;
+}
+
+.cp-int-card-panel {
+  background: var(--cp-surface-muted);
+  border-radius: var(--cp-radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-int-kv-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 13px;
+}
+
+.cp-int-kv-label {
+  color: var(--cp-text-muted);
+  font-weight: 500;
+}
+
+.cp-int-breakable {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.cp-int-test-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cp-int-card-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--cp-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+</style>

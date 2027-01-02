@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import ComputeModal from '../components/ComputeModal.vue'
 import { computeApi } from '../api'
 import { downloadTextFile, formatUtcDateTime, isValidCidrList } from '../helpers'
@@ -59,6 +61,8 @@ const importBusy = ref(false)
 const deleteOpen = ref(false)
 const deleteTarget = ref<ApiSchemas['FirewallTemplate'] | null>(null)
 const deleteBusy = ref(false)
+
+const currentPageNumber = computed(() => cursorHistory.value.length + 1)
 
 async function loadTemplates(cursor?: string, isManualRefresh = false) {
   if (isManualRefresh) refreshing.value = true
@@ -257,22 +261,34 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="cp-compute-page" data-testid="firewalls-view">
-    <header class="cp-compute-header">
-      <div class="cp-compute-title-group">
-        <h1>防火墙模板库</h1>
-        <p class="cp-compute-subtitle">
-          管理 TCP/UDP/ICMP/ICMPv6 端口范围（支持 -1）与 IPv4/IPv6 CIDR 规则模板，支持 JSON 导入导出。
-        </p>
-      </div>
-      <div class="cp-compute-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="防火墙模板" />
-        <button type="button" class="cp-btn cp-btn-sm" :disabled="refreshing" @click="loadTemplates(currentCursor, true)">
-          {{ refreshing ? '刷新中…' : '↻ 刷新' }}
+  <div class="cp-page cp-compute-page" data-testid="firewalls-view">
+    <PageHeader
+      title="防火墙模板库"
+      :count="pagination.total_count ?? templates.length"
+      subtitle="管理 TCP/UDP/ICMP/ICMPv6 端口范围（支持 -1）与 IPv4/IPv6 CIDR 规则模板，支持 JSON 导入导出。"
+      show-bell-link
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn cp-btn-icon"
+          :disabled="refreshing"
+          aria-label="刷新防火墙模板"
+          @click="loadTemplates(currentCursor, true)"
+        >
+          <CpIcon name="refresh" :size="18" />
         </button>
-        <button type="button" class="cp-btn cp-btn-sm" data-testid="export-firewalls-btn" @click="handleExport">
-          导出 JSON
+
+        <button
+          type="button"
+          class="cp-btn"
+          data-testid="export-firewalls-btn"
+          @click="handleExport"
+        >
+          <CpIcon name="download" :size="16" />
+          <span>导出 JSON</span>
         </button>
+
         <DisabledActionHint
           id="fw-write-hint"
           :disabled="!canWrite"
@@ -280,17 +296,31 @@ onMounted(() => {
         >
           <template #default="{ describedBy, disabled }">
             <div class="cp-row-actions" :aria-describedby="describedBy">
-              <button type="button" class="cp-btn cp-btn-sm" :disabled="disabled" data-testid="open-import-fw-btn" @click="importOpen = true">
-                导入 JSON
+              <button
+                type="button"
+                class="cp-btn"
+                :disabled="disabled"
+                data-testid="open-import-fw-btn"
+                @click="importOpen = true"
+              >
+                <CpIcon name="upload" :size="16" />
+                <span>导入 JSON</span>
               </button>
-              <button type="button" class="cp-btn cp-btn-primary" :disabled="disabled" data-testid="create-firewall-btn" @click="openCreateModal">
-                ＋ 新建防火墙模板
+              <button
+                type="button"
+                class="cp-btn cp-btn-primary cp-btn-hero"
+                :disabled="disabled"
+                data-testid="create-firewall-btn"
+                @click="openCreateModal"
+              >
+                <CpIcon name="plus" :size="18" />
+                <span>新建防火墙模板</span>
               </button>
             </div>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" :allow-retry="Boolean(localError?.retryable)" @retry="loadTemplates(currentCursor, true)" @dismiss="localError = null" />
 
@@ -298,18 +328,34 @@ onMounted(() => {
       {{ notice }}
     </div>
 
-    <section class="cp-card" aria-label="防火墙模板列表">
-      <div v-if="loading" class="cp-loading-box" role="status">正在加载防火墙模板…</div>
-      <div v-else-if="templates.length === 0" class="cp-empty-state" data-testid="firewalls-empty">
-        暂无防火墙模板。
+    <div v-if="loading" class="cp-table-card" style="padding: 20px;" role="status" aria-label="正在加载防火墙模板">
+      <div class="cp-form-stack">
+        <div v-for="n in 4" :key="n" class="cp-skeleton-row" />
       </div>
-      <template v-else>
+    </div>
+
+    <EmptyState
+      v-else-if="templates.length === 0"
+      icon="firewall"
+      title="暂无防火墙模板"
+      description="创建可复用的安全组规则模板，并在创建或实例详情页面套用。"
+      data-testid="firewalls-empty"
+    >
+      <template #actions>
+        <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="openCreateModal">
+          ＋ 新建防火墙模板
+        </button>
+      </template>
+    </EmptyState>
+
+    <template v-else>
+      <section class="cp-table-card" aria-label="防火墙模板列表">
         <div class="cp-table-wrap">
           <table class="cp-table" data-testid="firewalls-table">
             <thead>
               <tr>
                 <th>模板名称</th>
-                <th>规则明细</th>
+                <th>规则明细（协议 / 端口 / 来源）</th>
                 <th>创建时间</th>
                 <th>操作</th>
               </tr>
@@ -317,17 +363,22 @@ onMounted(() => {
             <tbody>
               <tr v-for="fw in templates" :key="fw.id" :data-testid="`firewall-row-${fw.id}`">
                 <td>
-                  <strong>{{ fw.name }}</strong>
+                  <div class="cp-row-actions">
+                    <CpIcon name="firewall" :size="16" style="color: var(--cp-primary);" />
+                    <strong>{{ fw.name }}</strong>
+                  </div>
                   <div class="cp-field-help">{{ fw.description || '—' }}</div>
                 </td>
                 <td>
-                  <div class="cp-chip-list">
-                    <span v-for="(r, idx) in fw.rules" :key="idx" class="cp-badge">
-                      {{ r.protocol.toUpperCase() }} {{ r.from_port }}~{{ r.to_port }} ({{ [...r.cidrs, ...(r.ipv6_cidrs || [])].join(', ') }})
-                    </span>
+                  <div class="cp-fw-rules-list">
+                    <div v-for="(r, idx) in fw.rules" :key="idx" class="cp-fw-rule-line cp-num">
+                      <span class="cp-badge cp-badge-primary">{{ r.protocol.toUpperCase() }}</span>
+                      <span>{{ r.from_port === -1 && r.to_port === -1 ? '全部端口' : `${r.from_port}~${r.to_port}` }}</span>
+                      <code>{{ [...r.cidrs, ...(r.ipv6_cidrs || [])].join(', ') || '—' }}</code>
+                    </div>
                   </div>
                 </td>
-                <td>{{ formatUtcDateTime(fw.created_at) }}</td>
+                <td class="cp-num">{{ formatUtcDateTime(fw.created_at) }}</td>
                 <td>
                   <div class="cp-row-actions">
                     <button type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly" :data-testid="`edit-fw-${fw.id}`" @click="openEditModal(fw)">
@@ -343,29 +394,41 @@ onMounted(() => {
           </table>
         </div>
 
-        <div class="cp-mobile-cards">
+        <div class="cp-mobile-cards" style="padding: 12px;">
           <article v-for="fw in templates" :key="fw.id" class="cp-mobile-card">
             <div class="cp-mobile-card-row">
               <strong>{{ fw.name }}</strong>
               <span class="cp-badge">{{ fw.rules.length }} 条规则</span>
             </div>
             <div class="cp-field-help">{{ fw.description || '—' }}</div>
+            <div class="cp-fw-rules-list">
+              <div v-for="(r, idx) in fw.rules" :key="idx" class="cp-fw-rule-line cp-num">
+                <span class="cp-badge">{{ r.protocol.toUpperCase() }}</span>
+                <span>{{ r.from_port }}~{{ r.to_port }}</span>
+                <code>{{ [...r.cidrs, ...(r.ipv6_cidrs || [])].join(', ') }}</code>
+              </div>
+            </div>
             <div class="cp-row-actions">
               <button type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly" @click="openEditModal(fw)">编辑</button>
               <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="isReadonly" @click="promptDelete(fw)">删除</button>
             </div>
           </article>
         </div>
+      </section>
 
-        <div class="cp-pagination-bar">
-          <span class="cp-field-help">共 {{ templates.length }} 个模板</span>
-          <div class="cp-row-actions">
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="cursorHistory.length === 0" @click="goPrevPage">上一页</button>
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="!pagination.has_more" @click="goNextPage">下一页</button>
-          </div>
+      <footer class="cp-pagination">
+        <span class="cp-field-help cp-num">共 {{ templates.length }} 个模板</span>
+        <div class="cp-pagination-pages">
+          <button type="button" class="cp-pagination-btn" :disabled="cursorHistory.length === 0" aria-label="上一页" @click="goPrevPage">
+            <CpIcon name="chevron-left" :size="16" />
+          </button>
+          <span class="cp-pagination-btn is-active" aria-current="page">{{ currentPageNumber }}</span>
+          <button type="button" class="cp-pagination-btn" :disabled="!pagination.has_more" aria-label="下一页" @click="goNextPage">
+            <CpIcon name="chevron-right" :size="16" />
+          </button>
         </div>
-      </template>
-    </section>
+      </footer>
+    </template>
 
     <!-- Create / Edit Modal -->
     <ComputeModal :open="modalOpen" :title="modalMode === 'create' ? '新建防火墙模板' : '编辑防火墙模板'" wide @close="modalOpen = false">
@@ -389,7 +452,7 @@ onMounted(() => {
             <tbody>
               <tr v-for="(r, idx) in draftRules" :key="idx">
                 <td>{{ r.protocol }}</td>
-                <td>{{ r.from_port }} ~ {{ r.to_port }}</td>
+                <td class="cp-num">{{ r.from_port }} ~ {{ r.to_port }}</td>
                 <td><code>{{ r.cidrs.join(', ') }}</code></td>
                 <td><code>{{ r.ipv6_cidrs?.join(', ') || '—' }}</code></td>
                 <td><button type="button" class="cp-btn cp-btn-sm cp-btn-danger" @click="draftRules.splice(idx, 1)">移除</button></td>
@@ -469,3 +532,18 @@ onMounted(() => {
   </div>
 </template>
 
+<style scoped>
+.cp-fw-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cp-fw-rule-line {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+</style>

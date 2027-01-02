@@ -137,12 +137,25 @@ export function inferScopeTier(scope: string): ScopeTier {
   return 'member_write'
 }
 
+function formatFixedPointAbs(abs: number, scale: number): string {
+  const safeScale = Math.max(0, Math.min(12, Math.trunc(Number.isFinite(scale) ? scale : 6)))
+  if (abs === 0 || abs >= 0.01) {
+    return abs.toFixed(2)
+  }
+  const precision = Math.max(2, safeScale)
+  const raw = abs.toFixed(precision)
+  const trimmed = raw.replace(/0+$/, '').replace(/\.$/, '')
+  return trimmed === '0' ? raw : trimmed
+}
+
 export function formatMoney(money?: FixedPointMoney | null, fallback = '未提供'): string {
   if (!money) return fallback
   const scale = Number.isFinite(money.scale) ? money.scale : 6
   const factor = 10 ** scale
   const num = money.amount_minor / factor
-  return `${money.currency} ${num.toFixed(2)}`
+  if (!Number.isFinite(num)) return fallback
+  const sign = num < 0 ? '-' : ''
+  return `${money.currency} ${sign}${formatFixedPointAbs(Math.abs(num), scale)}`
 }
 
 export function moneyToDecimalNumber(money?: FixedPointMoney | null): number | null {
@@ -152,8 +165,12 @@ export function moneyToDecimalNumber(money?: FixedPointMoney | null): number | n
 }
 
 export function moneyToDecimalString(money?: FixedPointMoney | null): string {
+  if (!money) return ''
   const val = moneyToDecimalNumber(money)
-  return val === null ? '' : val.toFixed(2)
+  if (val === null || !Number.isFinite(val)) return ''
+  const scale = Number.isFinite(money.scale) ? money.scale : 6
+  const sign = val < 0 ? '-' : ''
+  return `${sign}${formatFixedPointAbs(Math.abs(val), scale)}`
 }
 
 export function parseDecimalToMoney(
@@ -348,4 +365,343 @@ export function getAlertRecordField(alert: Record<string, unknown>, key: string)
   const val = alert[key]
   if (val === null || val === undefined) return ''
   return String(val)
+}
+
+export interface NarrowedTrafficTrendPoint {
+  label: string
+  timestamp?: string
+  bytesIn: number | null
+  bytesOut: number | null
+  totalBytes: number | null
+  completeness: string
+  qualityLabel?: string
+  isLegacyTotalOnly: boolean
+}
+
+export interface NarrowedOverviewAlert {
+  id: string
+  countdownId: string | null
+  breakerLockId: string | null
+  instanceId: string | null
+  kind: string
+  severity: string
+  status: string
+  title: string
+  message: string
+  route: string
+  scheduledDestroyAt: string | null
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function toFiniteNullableNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value
+  }
+  return null
+}
+
+function toNonEmptyString(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return trimmed.length > 0 ? trimmed : null
+  }
+  return null
+}
+
+function formatCompletenessLabel(completeness: string): string | undefined {
+  switch (completeness) {
+    case 'complete':
+      return undefined
+    case 'partial':
+      return '部分采样（缺失窗口不填零）'
+    case 'stale':
+      return '采样延迟'
+    case 'missing':
+      return '采样缺失'
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Type Guard narrowing for `OverviewResponse.traffic_summary.trend` (`{ [key: string]: unknown }[]`).
+ * Never coerces `null` or missing fields to `0` so gaps remain disconnected in charts.
+ */
+export function isOverviewTrafficTrendRecord(
+  item: unknown,
+): item is Record<string, unknown> {
+  return isRecord(item)
+}
+
+export function narrowOverviewTrafficTrend(
+  rawTrend: readonly unknown[] | null | undefined,
+): NarrowedTrafficTrendPoint[] {
+  if (!Array.isArray(rawTrend)) return []
+  const out: NarrowedTrafficTrendPoint[] = []
+
+  rawTrend.forEach((raw, idx) => {
+    if (!isOverviewTrafficTrendRecord(raw)) return
+    const dateStr = toNonEmptyString(raw.date)
+    const labelStr = toNonEmptyString(raw.label) ?? toNonEmptyString(raw.bucket)
+    const displayLabel = labelStr ?? (dateStr ? dateStr.slice(5) : `T${idx + 1}`)
+    const timestamp = dateStr ?? labelStr ?? undefined
+
+    const bytesIn = toFiniteNullableNumber(raw.bytes_in)
+    const bytesOut = toFiniteNullableNumber(raw.bytes_out)
+    const totalBytes =
+      toFiniteNullableNumber(raw.bytes) ??
+      toFiniteNullableNumber(raw.total_bytes) ??
+      toFiniteNullableNumber(raw.used_bytes)
+
+    const completeness = toNonEmptyString(raw.completeness) ?? 'complete'
+    const isLegacyTotalOnly =
+      bytesIn === null && bytesOut === null && totalBytes !== null
+
+    out.push({
+      label: displayLabel,
+      timestamp,
+      bytesIn,
+      bytesOut,
+      totalBytes,
+      completeness,
+      qualityLabel: formatCompletenessLabel(completeness),
+      isLegacyTotalOnly,
+    })
+  })
+
+  return out
+}
+
+export function isOverviewAlertRecord(item: unknown): item is Record<string, unknown> {
+  return isRecord(item)
+}
+
+export function narrowOverviewPendingAlerts(
+  rawAlerts: readonly unknown[] | null | undefined,
+): NarrowedOverviewAlert[] {
+  if (!Array.isArray(rawAlerts)) return []
+  const out: NarrowedOverviewAlert[] = []
+
+  rawAlerts.forEach((raw, idx) => {
+    if (!isOverviewAlertRecord(raw)) return
+    const countdownId = toNonEmptyString(raw.countdown_id)
+    const breakerLockId = toNonEmptyString(raw.breaker_lock_id)
+    const instanceId = toNonEmptyString(raw.instance_id)
+    const id =
+      toNonEmptyString(raw.id) ??
+      countdownId ??
+      breakerLockId ??
+      `alert-${idx}`
+    const kind = toNonEmptyString(raw.kind) ?? 'system_alert'
+    const severity = toNonEmptyString(raw.severity) ?? 'warning'
+    const status = toNonEmptyString(raw.status) ?? ''
+    const title = toNonEmptyString(raw.title) ?? kind
+    const message =
+      toNonEmptyString(raw.message) ??
+      toNonEmptyString(raw.reason) ??
+      '请及时核查对应实例或规则状态。'
+    const route = toNonEmptyString(raw.route) ?? ''
+    const scheduledDestroyAt = toNonEmptyString(raw.scheduled_destroy_at)
+
+    out.push({
+      id,
+      countdownId,
+      breakerLockId,
+      instanceId,
+      kind,
+      severity,
+      status,
+      title,
+      message,
+      route,
+      scheduledDestroyAt,
+    })
+  })
+
+  return out
+}
+
+export function formatBinaryTraffic(bytes?: number | null): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return '—'
+  if (bytes === 0) return '0 B'
+  const sign = bytes < 0 ? '-' : ''
+  const abs = Math.abs(bytes)
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'] as const
+  let idx = 0
+  let val = abs
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024
+    idx++
+  }
+  const unit = units[idx] ?? 'B'
+  if (idx === 0) return `${sign}${Math.round(val)} ${unit}`
+  const decimals = val >= 100 ? 0 : val >= 10 ? 1 : 2
+  return `${sign}${Number(val.toFixed(decimals))} ${unit}`
+}
+
+export function formatMoneyCompact(money?: FixedPointMoney | null, fallback = '暂无账单'): string {
+  if (!money) return fallback
+  const scale = Number.isFinite(money.scale) ? money.scale : 6
+  const num = money.amount_minor / 10 ** scale
+  if (!Number.isFinite(num)) return fallback
+  const abs = Math.abs(num)
+  const formatted = formatFixedPointAbs(abs, scale)
+  const sign = num < 0 ? '-' : ''
+  const symbols: Record<string, string> = {
+    USD: '$',
+    EUR: '€',
+    GBP: '£',
+    JPY: '¥',
+    CNY: '¥',
+  }
+  const sym = symbols[money.currency.toUpperCase()]
+  if (sym) {
+    return `${sign}${sym}${formatted}`
+  }
+  return `${sign}${money.currency} ${formatted}`
+}
+
+export const JOB_STATUS_LABELS: Record<ApiSchemas['JobStatus'], string> = {
+  queued: '排队中',
+  running: '执行中',
+  waiting_cloud: '等待云端',
+  waiting_verification: '等待复核',
+  retrying: '退避重试',
+  succeeded: '已成功',
+  failed: '已失败',
+  cancelled: '已取消',
+  unknown_outcome: '结果未知',
+}
+
+export function getJobStatusLabel(status: string): string {
+  return (JOB_STATUS_LABELS as Record<string, string>)[status] ?? status
+}
+
+export function getJobStatusBadgeClass(status: string): string {
+  switch (status) {
+    case 'succeeded':
+      return 'cp-badge-success'
+    case 'failed':
+    case 'unknown_outcome':
+      return 'cp-badge-danger'
+    case 'queued':
+    case 'running':
+    case 'waiting_cloud':
+    case 'waiting_verification':
+    case 'retrying':
+      return 'cp-badge-warning'
+    default:
+      return ''
+  }
+}
+
+const ALERT_SEVERITY_LABELS: Record<string, string> = {
+  info: '提示',
+  warning: '警告',
+  high: '高危',
+  critical: '紧急',
+}
+
+const ALERT_STATUS_LABELS: Record<string, string> = {
+  active: '生效中',
+  pending: '待执行',
+  scheduled: '已排期',
+  triggered: '已触发',
+  locked: '已熔断',
+  reconciling: '待对账',
+  unknown_outcome: '结果未知',
+  cancelled: '已取消',
+  resolved: '已解决',
+}
+
+const COST_PERIOD_LABELS: Record<string, string> = {
+  current_month: '本月累计',
+  last_month: '上月账期',
+  last_30d: '近 30 天',
+  last_7d: '近 7 天',
+}
+
+export function formatCostPeriodLabel(period?: string | null): string {
+  const key = (period ?? '').trim()
+  if (!key) return '本月累计'
+  return COST_PERIOD_LABELS[key] ?? key
+}
+
+export function formatAlertStatusLabel(status?: string | null): string {
+  const key = (status ?? '').trim()
+  if (!key) return ''
+  return ALERT_STATUS_LABELS[key] ?? key
+}
+
+export function formatAlertBadgeLabel(
+  severity?: string | null,
+  status?: string | null,
+): string {
+  const sevKey = (severity ?? '').trim()
+  if (sevKey && ALERT_SEVERITY_LABELS[sevKey]) {
+    return ALERT_SEVERITY_LABELS[sevKey]
+  }
+  const stKey = (status ?? '').trim()
+  if (stKey && ALERT_STATUS_LABELS[stKey]) {
+    return ALERT_STATUS_LABELS[stKey]
+  }
+  return sevKey || stKey || '待处理'
+}
+
+export function parseUtcDatetimeLocalInput(raw: string): number {
+  const trimmed = raw.trim()
+  if (!trimmed) return Number.NaN
+  if (/(Z|[+-]\d{2}:\d{2})$/i.test(trimmed)) {
+    return Date.parse(trimmed)
+  }
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
+    return Date.parse(`${trimmed}:00Z`)
+  }
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(trimmed)) {
+    return Date.parse(`${trimmed}Z`)
+  }
+  return Date.parse(trimmed)
+}
+
+function isEarlierIso(a: string, b: string): boolean {
+  const ta = Date.parse(a)
+  const tb = Date.parse(b)
+  if (Number.isFinite(ta) && Number.isFinite(tb)) {
+    return ta < tb
+  }
+  return a < b
+}
+
+export function isPostRestoreReconciliationPending(
+  recon?: ApiSchemas['ReconciliationState'] | null,
+): boolean {
+  if (!recon?.last_restore_at) return false
+  if (!recon.last_reconciled_at) return true
+  return isEarlierIso(recon.last_reconciled_at, recon.last_restore_at)
+}
+
+export function canResumeReconciledMutations(
+  recon?: ApiSchemas['ReconciliationState'] | null,
+): boolean {
+  if (!recon) return false
+  if (!recon.mutations_paused) return false
+  if (recon.reconciliation_running) return false
+  if (isPostRestoreReconciliationPending(recon)) return false
+  return true
+}
+
+export function getReconciliationResumeBlockReason(
+  recon?: ApiSchemas['ReconciliationState'] | null,
+): string {
+  if (!recon || !recon.mutations_paused) return ''
+  if (recon.reconciliation_running) {
+    return '只读对账扫描正在运行中，请等待对账完成后再解除写冻结。'
+  }
+  if (isPostRestoreReconciliationPending(recon)) {
+    return '最近一次备份恢复后尚未完成只读对账扫描，请先执行并等待只读对账完成。'
+  }
+  return ''
 }

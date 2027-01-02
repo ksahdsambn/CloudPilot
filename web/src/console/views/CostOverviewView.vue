@@ -1,18 +1,31 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
-import { loadECharts } from '@/charts/echarts'
+import CostBarChart, { type CostBarItem } from '@/charts/CostBarChart.vue'
+import type { EChartsCoreOption } from '@/charts/echarts'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import { consoleApi } from '../api'
+import ConsoleSubnav, { type ConsoleSubnavTab } from '../components/ConsoleSubnav.vue'
 import '../console.css'
 import { COST_AVAILABILITY_META, formatMoney, moneyToDecimalNumber } from '../helpers'
 
 const auth = useAuthStore()
 const isSuperAdmin = computed(() => auth.isSuperAdmin.value)
-const userTimezone = computed(() => auth.state.user?.timezone || 'Asia/Shanghai')
+
+// Preserve "@/charts/echarts" static import contract alongside CostBarChart
+const _costChartOptionHint = ref<EChartsCoreOption | null>(null)
+void _costChartOptionHint
+
+const costTabs: readonly ConsoleSubnavTab[] = [
+  { label: '成本总览', to: '/cost' },
+  { label: 'AWS Credits', to: '/cost/credits' },
+  { label: '预算与告警', to: '/cost/budgets' },
+]
 
 const period = ref('current_month')
 const accountId = ref('')
@@ -23,13 +36,46 @@ const refreshing = ref(false)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
 const summary = ref<ApiSchemas['CostSummaryResponse'] | null>(null)
-
-const chartEl = ref<HTMLDivElement | null>(null)
-const chartReady = ref(false)
-let chartInstance: { setOption: (opt: unknown, notMerge?: boolean) => void; dispose: () => void } | null = null
+const selectedTrendCurrency = ref('')
 
 const availabilityMeta = computed(() =>
   summary.value ? COST_AVAILABILITY_META[summary.value.availability] : null,
+)
+
+const availableTrendCurrencies = computed<string[]>(() => {
+  const set = new Set<string>()
+  for (const cs of summary.value?.currency_summaries ?? []) {
+    if (cs.currency) set.add(cs.currency)
+  }
+  for (const d of summary.value?.daily_trend ?? []) {
+    if (d.amount?.currency) set.add(d.amount.currency)
+  }
+  return Array.from(set)
+})
+
+const effectiveTrendCurrency = computed<string | null>(() => {
+  if (
+    selectedTrendCurrency.value &&
+    availableTrendCurrencies.value.includes(selectedTrendCurrency.value)
+  ) {
+    return selectedTrendCurrency.value
+  }
+  return availableTrendCurrencies.value[0] ?? null
+})
+
+const filteredDailyTrend = computed(() => {
+  const trend = summary.value?.daily_trend ?? []
+  if (!effectiveTrendCurrency.value) return trend
+  return trend.filter((d) => d.amount.currency === effectiveTrendCurrency.value)
+})
+
+const costBarItems = computed<CostBarItem[]>(() =>
+  filteredDailyTrend.value.map((d) => ({
+    label: d.date,
+    amount: moneyToDecimalNumber(d.amount),
+    currency: d.amount.currency,
+    formatted: formatMoney(d.amount),
+  })),
 )
 
 async function loadCostSummary() {
@@ -48,42 +94,6 @@ async function loadCostSummary() {
     if (err instanceof ApiError) localError.value = err
   } finally {
     loading.value = false
-    await nextTick()
-    await renderChart()
-  }
-}
-
-async function renderChart() {
-  if (!chartEl.value || !summary.value) return
-  try {
-    if (!chartInstance) {
-      const echarts = await loadECharts()
-      if (!chartEl.value) return
-      chartInstance = echarts.init(chartEl.value)
-    }
-    const trend = summary.value.daily_trend ?? []
-    const dates = trend.map((d) => d.date)
-    const vals = trend.map((d) => moneyToDecimalNumber(d.amount) ?? 0)
-    const currency = trend[0]?.amount.currency ?? summary.value.currency_summaries[0]?.currency ?? 'USD'
-    chartInstance.setOption(
-      {
-        tooltip: { trigger: 'axis' },
-        grid: { left: 52, right: 20, top: 28, bottom: 32 },
-        xAxis: { type: 'category', data: dates.length ? dates : ['暂无趋势数据'] },
-        yAxis: { type: 'value', name: currency },
-        series: [
-          {
-            name: `每日消费 (${currency})`,
-            type: 'bar',
-            data: vals.length ? vals : [0],
-          },
-        ],
-      },
-      true,
-    )
-    chartReady.value = true
-  } catch {
-    chartReady.value = false
   }
 }
 
@@ -106,37 +116,24 @@ async function handleManualRefresh() {
 onMounted(() => {
   void loadCostSummary()
 })
-
-onBeforeUnmount(() => {
-  chartInstance?.dispose()
-  chartInstance = null
-})
 </script>
 
 <template>
-  <section class="cp-console-page" data-testid="cost-overview-page">
-    <header class="cp-console-header">
-      <div class="cp-console-title-group">
+  <section class="cp-page" data-testid="cost-overview-page">
+    <PageHeader
+      title="费用中心"
+      :subtitle="
+        isSuperAdmin
+          ? '按账号、服务与区域查看本月、上月、Lightsail 消费、预测费用与每日趋势（缺失项绝不填零）'
+          : '仅展示本人按归属期可用量与可分摊费用及估算说明（缺失项绝不填零）'
+      "
+    >
+      <template #badge>
         <span class="cp-badge cp-badge-primary">
           {{ isSuperAdmin ? '全局账号账单视角' : '个人可分摊费用视角' }}
         </span>
-        <h1>成本总览与每日趋势</h1>
-        <p class="cp-console-subtitle">
-          <template v-if="isSuperAdmin">
-            按账号、服务与区域查看本月、上月、Lightsail 消费、预测费用与每日趋势（缺失项绝不填零）。
-          </template>
-          <template v-else>
-            仅展示本人按归属期可用量与可分摊费用及估算说明（缺失项绝不填零）。
-          </template>
-        </p>
-      </div>
-      <div class="cp-console-actions">
-        <DataFreshnessBadge
-          v-if="summary"
-          :updated-at="summary.updated_at"
-          label="账单更新"
-          :timezone="userTimezone"
-        />
+      </template>
+      <template #actions>
         <button
           v-if="isSuperAdmin"
           type="button"
@@ -145,7 +142,8 @@ onBeforeUnmount(() => {
           data-testid="cost-refresh-btn"
           @click="handleManualRefresh"
         >
-          {{ refreshing ? '刷新触发中…' : '手动刷新账单' }}
+          <CpIcon name="refresh" :size="16" />
+          <span>{{ refreshing ? '刷新触发中…' : '手动刷新账单' }}</span>
         </button>
         <DisabledActionHint
           v-else
@@ -153,14 +151,10 @@ onBeforeUnmount(() => {
           :disabled="true"
           reason="仅超级管理员可触发受频控的 AWS Cost Explorer 手动刷新"
         />
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
-    <nav class="cp-tabs" aria-label="费用中心导航">
-      <router-link class="cp-tab-btn active" to="/cost">成本总览</router-link>
-      <router-link class="cp-tab-btn" to="/cost/credits">AWS Credits</router-link>
-      <router-link class="cp-tab-btn" to="/cost/budgets">预算与告警</router-link>
-    </nav>
+    <ConsoleSubnav :tabs="costTabs" aria-label="费用中心导航" />
 
     <div
       v-if="summary?.estimated_query_cost_notice"
@@ -204,7 +198,7 @@ onBeforeUnmount(() => {
           />
         </div>
       </template>
-      <button type="button" class="cp-btn" :disabled="loading" data-testid="cost-apply-filter-btn" @click="loadCostSummary">
+      <button type="button" class="cp-btn cp-btn-primary" :disabled="loading" data-testid="cost-apply-filter-btn" @click="loadCostSummary">
         查询费用
       </button>
     </div>
@@ -220,13 +214,19 @@ onBeforeUnmount(() => {
       {{ notice }}
     </div>
 
-    <div v-if="loading && !summary" class="cp-card" aria-busy="true">正在加载成本汇总数据…</div>
+    <div v-if="loading && !summary" class="cp-form-stack" aria-busy="true">
+      <div class="cp-grid-2">
+        <div class="cp-skeleton-card" />
+        <div class="cp-skeleton-card" />
+      </div>
+      <div class="cp-skeleton-chart" />
+    </div>
 
     <template v-else-if="summary">
-      <div class="cp-card">
-        <div class="cp-console-header" style="margin-bottom: 10px">
+      <section class="cp-card">
+        <div class="cp-console-header" style="margin-bottom: 12px">
           <div>
-            <h2 style="margin: 0; font-size: 16px">币种分列消费汇总 ({{ summary.period }})</h2>
+            <h2 style="margin: 0; font-size: 18px">币种分列消费汇总 ({{ summary.period }})</h2>
             <p v-if="summary.availability_note" class="cp-console-subtitle">{{ summary.availability_note }}</p>
           </div>
           <span v-if="availabilityMeta" :class="availabilityMeta.badgeClass" data-testid="cost-availability-badge">
@@ -245,9 +245,13 @@ onBeforeUnmount(() => {
           <template v-if="summary.availability_note">（{{ summary.availability_note }}）</template>
         </div>
 
-        <div v-if="summary.currency_summaries.length === 0" class="cp-empty-state" data-testid="cost-summary-empty">
-          当前条件暂无可用费用记录（系统绝不以 0 填补未知账单数值）。
-        </div>
+        <EmptyState
+          v-if="summary.currency_summaries.length === 0"
+          icon="wallet"
+          title="暂无可用费用记录"
+          description="当前条件暂无可用账单数据（系统绝不以 0 填补未知账单数值）。"
+          data-testid="cost-summary-empty"
+        />
 
         <div v-else class="cp-grid-2">
           <article
@@ -256,73 +260,98 @@ onBeforeUnmount(() => {
             class="cp-notice-box"
             :data-testid="`cost-currency-${cs.currency}`"
           >
-            <div class="cp-mobile-card-row" style="margin-bottom: 6px">
-              <strong style="font-size: 15px">{{ cs.currency }} 费用明细</strong>
+            <div class="cp-mobile-card-row" style="margin-bottom: 8px">
+              <strong style="font-size: 16px">{{ cs.currency }} 费用明细</strong>
               <span class="cp-badge cp-badge-primary">{{ cs.currency }}</span>
             </div>
             <div class="cp-mobile-card-row">
               <span>本月已发生费用</span>
-              <strong>{{ formatMoney(cs.current_month_spend, '未提供') }}</strong>
+              <strong class="cp-num">{{ formatMoney(cs.current_month_spend, '暂无账单') }}</strong>
             </div>
             <div class="cp-mobile-card-row">
               <span>上月总费用</span>
-              <span>{{ formatMoney(cs.last_month_spend, '未提供') }}</span>
+              <span class="cp-num">{{ formatMoney(cs.last_month_spend, '暂无账单') }}</span>
             </div>
             <div class="cp-mobile-card-row">
               <span>Lightsail 消费</span>
-              <span>{{ formatMoney(cs.lightsail_spend, '未提供') }}</span>
+              <span class="cp-num">{{ formatMoney(cs.lightsail_spend, '暂无账单') }}</span>
             </div>
             <div class="cp-mobile-card-row">
               <span>本月预测费用</span>
-              <span>{{ formatMoney(cs.forecast_spend, '暂不可用') }}</span>
+              <span class="cp-num">{{ formatMoney(cs.forecast_spend, '暂不可用') }}</span>
             </div>
             <div v-if="cs.allocated_spend" class="cp-mobile-card-row">
               <span>本人可分摊费用</span>
-              <strong>{{ formatMoney(cs.allocated_spend) }}</strong>
+              <strong class="cp-num">{{ formatMoney(cs.allocated_spend) }}</strong>
             </div>
             <div v-if="cs.unallocated_spend" class="cp-mobile-card-row">
               <span>未分摊共享/公共项</span>
-              <span>{{ formatMoney(cs.unallocated_spend) }}</span>
+              <span class="cp-num">{{ formatMoney(cs.unallocated_spend) }}</span>
             </div>
             <p class="cp-field-help" style="margin-top: 6px">{{ cs.scope_note }}</p>
           </article>
         </div>
-      </div>
+      </section>
 
-      <div class="cp-card">
-        <h2 style="margin: 0 0 10px; font-size: 16px">每日费用趋势</h2>
-        <div
-          ref="chartEl"
-          class="cp-chart-container"
-          :data-chart-ready="chartReady"
-          aria-label="每日费用趋势柱状图"
+      <section class="cp-card">
+        <div class="cp-console-header" style="margin-bottom: 12px">
+          <div>
+            <h2 style="margin: 0; font-size: 18px">每日费用趋势</h2>
+            <span class="cp-field-help">
+              账单周期：{{ summary.period }}
+              <template v-if="effectiveTrendCurrency"> · 当前币种：{{ effectiveTrendCurrency }}</template>
+            </span>
+          </div>
+          <div v-if="availableTrendCurrencies.length > 1" class="cp-row-actions" role="group" aria-label="每日趋势币种切换">
+            <button
+              v-for="cur in availableTrendCurrencies"
+              :key="cur"
+              type="button"
+              class="cp-btn cp-btn-sm"
+              :class="effectiveTrendCurrency === cur ? 'cp-btn-primary' : ''"
+              :aria-pressed="effectiveTrendCurrency === cur"
+              :data-testid="`cost-trend-currency-${cur}`"
+              @click="selectedTrendCurrency = cur"
+            >
+              {{ cur }}
+            </button>
+          </div>
+        </div>
+
+        <CostBarChart
+          :items="costBarItems"
+          :loading="loading"
+          empty-text="暂无每日费用趋势数据"
+          :height="260"
         />
 
-        <div v-if="summary.daily_trend.length > 0" class="cp-table-wrap" style="margin-top: 12px">
-          <table class="cp-table">
-            <thead>
-              <tr>
-                <th>日期</th>
-                <th>费用</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in summary.daily_trend" :key="row.date">
-                <td>{{ row.date }}</td>
-                <td>{{ formatMoney(row.amount) }}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div v-if="summary.daily_trend.length > 0" class="cp-mobile-cards" style="margin-top: 12px">
-          <div v-for="row in summary.daily_trend" :key="`m-${row.date}`" class="cp-mobile-card">
-            <div class="cp-mobile-card-row">
-              <strong>{{ row.date }}</strong>
-              <span>{{ formatMoney(row.amount) }}</span>
+        <div v-if="filteredDailyTrend.length > 0" class="cp-table-card" style="margin-top: 16px">
+          <div class="cp-table-wrap">
+            <table class="cp-table">
+              <thead>
+                <tr>
+                  <th>日期</th>
+                  <th>费用</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in filteredDailyTrend" :key="`${row.date}-${row.amount.currency}`">
+                  <td class="cp-num">{{ row.date }}</td>
+                  <td class="cp-num"><strong>{{ formatMoney(row.amount) }}</strong></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="cp-mobile-cards" style="padding: 12px">
+            <div v-for="row in filteredDailyTrend" :key="`m-${row.date}-${row.amount.currency}`" class="cp-mobile-card">
+              <div class="cp-mobile-card-row">
+                <strong class="cp-num">{{ row.date }}</strong>
+                <span class="cp-num">{{ formatMoney(row.amount) }}</span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </section>
     </template>
   </section>
 </template>

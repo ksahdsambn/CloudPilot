@@ -30,6 +30,7 @@ describe('pre-mounted routes & role guards', () => {
       '/traffic',
       '/traffic/pools',
       '/automation/schedules',
+      '/automation/snapshot-policies',
       '/automation/jobs',
       '/dns/providers',
       '/dns/bindings',

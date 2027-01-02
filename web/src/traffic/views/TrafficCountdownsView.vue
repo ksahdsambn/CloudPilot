@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { announceStatus, subscribeSseEvents, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal, { type ConfirmDangerPayload } from '@/shell/ConfirmDangerModal.vue'
 import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import TrafficSubnav from '../components/TrafficSubnav.vue'
 import { acquireTrafficConfirmationToken, ensureTrafficReauth, trafficApi } from '../api'
 import {
   DESTRUCTION_STATE_META,
   TRIGGER_PATH_LABELS,
+  formatLocalDateTime,
   formatRemainingCountdown,
   formatUtcDateTime,
   type DestructionState,
@@ -20,11 +24,13 @@ import '../traffic.css'
 const auth = useAuthStore()
 const isAdmin = computed(() => auth.isSuperAdmin.value)
 const isReadonly = computed(() => auth.isReadonly.value)
+const userTimezone = computed(() => auth.state.user?.timezone ?? null)
 
 const loading = ref(true)
 const mutating = ref(false)
 const updatedAt = ref<string | null>(null)
 const localError = ref<ApiError | null>(null)
+const conflictNotice = ref<string | null>(null)
 const actionFeedback = ref<string | null>(null)
 const nowMs = ref(Date.now())
 
@@ -44,6 +50,7 @@ const pendingAction = ref<{
 
 let tickerTimer: ReturnType<typeof setInterval> | null = null
 let unsubscribeSse: (() => void) | null = null
+let loadSeq = 0
 
 const instanceMap = computed(() => {
   const m = new Map<string, ApiSchemas['InstanceSummary']>()
@@ -163,6 +170,7 @@ function getForceDestroyDisabled(c: ApiSchemas['DestructionCountdown']): {
 }
 
 async function loadCountdowns() {
+  const seq = ++loadSeq
   loading.value = true
   localError.value = null
   try {
@@ -175,14 +183,18 @@ async function loadCountdowns() {
       trafficApi.listInstances({ limit: 100 }),
       trafficApi.listMaintenanceLocks({ limit: 100 }),
     ])
+    if (seq !== loadSeq) return
     countdowns.value = cdRes.items
     instances.value = instRes.items
     maintenanceLocks.value = maintRes.items
     updatedAt.value = new Date().toISOString()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -190,6 +202,8 @@ function openActionModal(
   kind: 'cancel' | 'extend' | 'force_destroy',
   countdown: ApiSchemas['DestructionCountdown'],
 ) {
+  conflictNotice.value = null
+  localError.value = null
   pendingAction.value = {
     kind,
     countdown,
@@ -197,11 +211,22 @@ function openActionModal(
   }
 }
 
+function isConcurrencyConflictError(err: ApiError): boolean {
+  const codeLower = err.code.toLowerCase()
+  return (
+    err.status === 409 ||
+    codeLower.includes('conflict') ||
+    codeLower.includes('version') ||
+    codeLower.includes('generation')
+  )
+}
+
 async function handleConfirmed(payload: ConfirmDangerPayload) {
   const act = pendingAction.value
   if (!act || mutating.value) return
   mutating.value = true
   localError.value = null
+  conflictNotice.value = null
   actionFeedback.value = null
   try {
     const c = act.countdown
@@ -288,9 +313,25 @@ async function handleConfirmed(payload: ConfirmDangerPayload) {
     announceStatus(actionFeedback.value, 'polite')
     await loadCountdowns()
   } catch (err) {
-    if (err instanceof ApiError) localError.value = err
+    pendingAction.value = null
+    if (err instanceof ApiError) {
+      localError.value = err
+      if (isConcurrencyConflictError(err)) {
+        conflictNotice.value =
+          `并发版本或资源代次冲突（${err.code}）：倒计时状态或实例代次（generation）已变更，旧确认已作废并已刷新最新服务端状态。`
+        announceStatus(conflictNotice.value, 'assertive')
+        await loadCountdowns()
+      }
+    }
   } finally {
     mutating.value = false
+  }
+}
+
+function handleVisibilityChange() {
+  if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+    nowMs.value = Date.now()
+    void loadCountdowns()
   }
 }
 
@@ -304,6 +345,9 @@ onMounted(() => {
       void loadCountdowns()
     }
   })
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+  }
 })
 
 onBeforeUnmount(() => {
@@ -312,30 +356,57 @@ onBeforeUnmount(() => {
     tickerTimer = null
   }
   unsubscribeSse?.()
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', handleVisibilityChange)
+  }
 })
 </script>
 
 <template>
-  <section class="cp-traffic-page" aria-labelledby="traffic-countdowns-heading">
-    <div class="cp-traffic-header">
-      <div class="cp-traffic-title-group">
-        <span class="cp-badge cp-badge-primary">NET-03 / VM-03 12 态倒计时与互斥取消</span>
-        <h1 id="traffic-countdowns-heading">待销毁倒计时中心</h1>
-        <p class="cp-traffic-subtitle">
-          展示全部 12 种销毁状态、实时剩余倒计时、预告回执 ID 与版本校验原子取消/延期；手动立即销毁严格遵守维护锁与保护锁。
-        </p>
-      </div>
-      <div class="cp-traffic-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" />
-        <button type="button" class="cp-btn cp-btn-sm" :disabled="loading" @click="loadCountdowns">
-          刷新倒计时
+  <section class="cp-page cp-traffic-page" aria-label="待销毁倒计时">
+    <PageHeader
+      title="待销毁倒计时"
+      :count="!loading ? filteredCountdowns.length : null"
+      count-label="倒计时记录数量"
+      subtitle="展示全部 12 种销毁状态、实时剩余倒计时（UTC + 本地时间）、预告回执 ID 与 CAS 版本校验原子取消/延期。"
+      :show-search-link="true"
+      :show-bell-link="true"
+    >
+      <template #badge>
+        <span class="cp-badge cp-badge-primary">NET-03 / VM-03 12 态倒计时</span>
+        <DataFreshnessBadge :updated-at="updatedAt" :timezone="userTimezone ?? undefined" />
+      </template>
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn cp-btn-sm"
+          :disabled="loading"
+          :aria-busy="loading"
+          @click="loadCountdowns"
+        >
+          <CpIcon name="refresh" :size="15" />
+          <span>刷新倒计时</span>
         </button>
-      </div>
-    </div>
-
-    <TrafficSubnav />
+      </template>
+      <template #below>
+        <TrafficSubnav />
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" allow-retry @retry="loadCountdowns" @dismiss="localError = null" />
+
+    <div
+      v-if="conflictNotice"
+      class="cp-notice-box cp-notice-warning"
+      role="alert"
+      aria-live="assertive"
+      data-testid="countdown-conflict-notice"
+    >
+      <strong>并发状态变化提示：</strong>{{ conflictNotice }}
+      <RouterLink to="/automation/jobs" style="margin-left: 8px; font-weight: 600">
+        前往任务中心核验 →
+      </RouterLink>
+    </div>
 
     <div
       v-if="urgentCount > 0"
@@ -384,7 +455,7 @@ onBeforeUnmount(() => {
             type="number"
             min="5"
             max="10080"
-            class="cp-input"
+            class="cp-input cp-num"
             data-testid="extend-minutes-input"
           />
         </div>
@@ -401,11 +472,12 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="cp-row-actions" style="margin-top: 10px">
+      <div class="cp-row-actions" style="margin-top: 12px">
         <span
           v-for="(meta, key) in DESTRUCTION_STATE_META"
           :key="key"
           :class="meta.badgeClass"
+          :data-testid="`countdown-legend-${key}`"
         >
           {{ meta.icon }} {{ meta.label }}
         </span>
@@ -413,22 +485,28 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Countdowns List -->
-    <div class="cp-card">
-      <div v-if="loading">
-        <div class="cp-skeleton-line" style="width: 80%; margin-bottom: 8px" />
-        <div class="cp-skeleton-line" style="width: 60%" />
+    <div v-if="loading" class="cp-card" aria-busy="true">
+      <div class="cp-form-stack">
+        <div v-for="idx in 3" :key="idx" class="cp-skeleton-row" />
       </div>
-      <div v-else-if="filteredCountdowns.length === 0" class="cp-empty-state">
-        暂无待销毁倒计时记录
-      </div>
-      <template v-else>
+    </div>
+
+    <EmptyState
+      v-else-if="filteredCountdowns.length === 0"
+      title="暂无待销毁倒计时记录"
+      description="当前没有待执行或历史自动销毁倒计时任务。"
+      icon="clock"
+    />
+
+    <template v-else>
+      <div class="cp-table-card">
         <div class="cp-table-wrap">
           <table class="cp-table">
             <thead>
               <tr>
                 <th>实例 / 触发路径 / 锁状态</th>
                 <th>状态（12 态）& 版本</th>
-                <th>实时剩余倒计时</th>
+                <th>实时剩余 & 截止时间 (UTC / 本地)</th>
                 <th>预告回执证据</th>
                 <th>控制操作</th>
               </tr>
@@ -441,7 +519,7 @@ onBeforeUnmount(() => {
               >
                 <td>
                   <strong>{{ instanceMap.get(c.instance_id)?.alias || c.instance_id }}</strong>
-                  <div class="cp-field-help">
+                  <div class="cp-field-help cp-num">
                     {{ TRIGGER_PATH_LABELS[c.trigger_path] }} · gen={{ c.instance_generation }}
                     <span v-if="c.snapshot_before_destroy"> · 📸 先快照后销毁</span>
                   </div>
@@ -468,13 +546,22 @@ onBeforeUnmount(() => {
                   >
                     {{ DESTRUCTION_STATE_META[c.status].icon }} {{ DESTRUCTION_STATE_META[c.status].label }}
                   </span>
-                  <div class="cp-field-help" style="margin-top: 4px">
+                  <div class="cp-field-help cp-num" style="margin-top: 4px">
                     CAS 版本：<code>v{{ c.version }}</code>
+                  </div>
+                  <div
+                    v-if="c.status === 'unknown_outcome_reconciling' || c.status === 'waiting_manual_verification'"
+                    class="cp-field-help"
+                    style="margin-top: 4px"
+                  >
+                    <RouterLink to="/automation/jobs" class="cp-inline-link">
+                      前往任务中心核验云端结果 →
+                    </RouterLink>
                   </div>
                 </td>
                 <td>
                   <div
-                    class="cp-countdown-timer"
+                    class="cp-countdown-timer cp-num"
                     :class="{
                       'cp-countdown-urgent':
                         c.status === 'countdown_waiting' &&
@@ -488,13 +575,16 @@ onBeforeUnmount(() => {
                         : formatRemainingCountdown(c.execute_after, nowMs).text
                     }}
                   </div>
-                  <div class="cp-field-help">
-                    截止：{{ formatUtcDateTime(c.execute_after) }}
+                  <div class="cp-field-help cp-num" :data-testid="`countdown-deadline-utc-${c.id}`">
+                    UTC 截止：{{ formatUtcDateTime(c.execute_after) }}
+                  </div>
+                  <div class="cp-field-help cp-num" :data-testid="`countdown-deadline-local-${c.id}`">
+                    本地时间：{{ formatLocalDateTime(c.execute_after, userTimezone) }}
                   </div>
                 </td>
                 <td>
-                  <div>回执：<code>{{ c.notice_receipt_id }}</code></div>
-                  <div class="cp-field-help">
+                  <div class="cp-num">回执：<code>{{ c.notice_receipt_id }}</code></div>
+                  <div class="cp-field-help cp-num">
                     受理：{{ formatUtcDateTime(c.notice_accepted_at) }}
                   </div>
                 </td>
@@ -568,54 +658,61 @@ onBeforeUnmount(() => {
             </tbody>
           </table>
         </div>
+      </div>
 
-        <div class="cp-mobile-cards">
-          <div v-for="c in filteredCountdowns" :key="c.id" class="cp-mobile-card">
-            <div class="cp-mobile-card-row">
-              <strong>{{ instanceMap.get(c.instance_id)?.alias || c.instance_id }}</strong>
-              <span :class="DESTRUCTION_STATE_META[c.status].badgeClass">
-                {{ DESTRUCTION_STATE_META[c.status].icon }} {{ DESTRUCTION_STATE_META[c.status].label }}
-              </span>
-            </div>
-            <div class="cp-mobile-card-row">
-              <span>剩余时间</span>
-              <strong class="cp-countdown-timer">
-                {{ formatRemainingCountdown(c.execute_after, nowMs).text }}
-              </strong>
-            </div>
-            <div class="cp-field-help">
-              回执：<code>{{ c.notice_receipt_id }}</code> · v{{ c.version }}
-            </div>
-            <div class="cp-row-actions">
-              <button
-                type="button"
-                class="cp-btn cp-btn-primary cp-btn-sm"
-                :disabled="getCancelDisabled(c).disabled || mutating"
-                @click="openActionModal('cancel', c)"
-              >
-                原子取消
-              </button>
-              <button
-                type="button"
-                class="cp-btn cp-btn-sm"
-                :disabled="getExtendDisabled(c).disabled || mutating"
-                @click="openActionModal('extend', c)"
-              >
-                延长 (+{{ extendMinutes }}m)
-              </button>
-              <button
-                type="button"
-                class="cp-btn cp-btn-danger cp-btn-sm"
-                :disabled="getForceDestroyDisabled(c).disabled || mutating"
-                @click="openActionModal('force_destroy', c)"
-              >
-                立即手动销毁
-              </button>
-            </div>
+      <div class="cp-mobile-cards">
+        <div v-for="c in filteredCountdowns" :key="c.id" class="cp-mobile-card">
+          <div class="cp-mobile-card-row">
+            <strong>{{ instanceMap.get(c.instance_id)?.alias || c.instance_id }}</strong>
+            <span :class="DESTRUCTION_STATE_META[c.status].badgeClass">
+              {{ DESTRUCTION_STATE_META[c.status].icon }} {{ DESTRUCTION_STATE_META[c.status].label }}
+            </span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span>剩余时间</span>
+            <strong class="cp-countdown-timer cp-num">
+              {{
+                c.status === 'cancelled' || c.status === 'completed' || c.status === 'snapshot_failed_aborted'
+                  ? '已终止'
+                  : formatRemainingCountdown(c.execute_after, nowMs).text
+              }}
+            </strong>
+          </div>
+          <div class="cp-field-help cp-num">
+            UTC：{{ formatUtcDateTime(c.execute_after) }} · 本地：{{ formatLocalDateTime(c.execute_after, userTimezone) }}
+          </div>
+          <div class="cp-field-help cp-num">
+            回执：<code>{{ c.notice_receipt_id }}</code> · v{{ c.version }} · gen={{ c.instance_generation }}
+          </div>
+          <div class="cp-row-actions">
+            <button
+              type="button"
+              class="cp-btn cp-btn-primary cp-btn-sm"
+              :disabled="getCancelDisabled(c).disabled || mutating"
+              @click="openActionModal('cancel', c)"
+            >
+              原子取消
+            </button>
+            <button
+              type="button"
+              class="cp-btn cp-btn-sm"
+              :disabled="getExtendDisabled(c).disabled || mutating"
+              @click="openActionModal('extend', c)"
+            >
+              延长 (+{{ extendMinutes }}m)
+            </button>
+            <button
+              type="button"
+              class="cp-btn cp-btn-danger cp-btn-sm"
+              :disabled="getForceDestroyDisabled(c).disabled || mutating"
+              @click="openActionModal('force_destroy', c)"
+            >
+              立即手动销毁
+            </button>
           </div>
         </div>
-      </template>
-    </div>
+      </div>
+    </template>
 
     <ConfirmDangerModal
       :open="pendingAction !== null"
@@ -661,3 +758,15 @@ onBeforeUnmount(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.cp-inline-link {
+  color: var(--cp-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.cp-inline-link:hover {
+  text-decoration: underline;
+}
+</style>

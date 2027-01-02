@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
-import { announceStatus, useAuthStore } from '@/shell/authStore'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
+import CpIcon from '@/components/CpIcon.vue'
+import { announceStatus, markDataFresh, useAuthStore } from '@/shell/authStore'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import IntegrationsModal from '../components/IntegrationsModal.vue'
 import NotificationsNavTabs from '../components/NotificationsNavTabs.vue'
 import { integrationsApi } from '../api'
@@ -22,10 +24,11 @@ const auth = useAuthStore()
 const canWrite = computed(() => !auth.isReadonly.value)
 
 const loading = ref(true)
+const refreshing = ref(false)
 const loadingMore = ref(false)
-const updatedAt = ref<string | null>(null)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
+let loadSeq = 0
 
 const deliveries = ref<NotificationDelivery[]>([])
 const channels = ref<ApiSchemas['NotificationChannel'][]>([])
@@ -35,7 +38,12 @@ const hasMore = ref(false)
 const statusFilter = ref<'' | NotificationDelivery['status']>('')
 const severityFilter = ref<'' | SeverityLevel>('')
 const searchQuery = ref('')
-const resendingId = ref<string | null>(null)
+
+// Idempotent / double-click guarded resend state
+const resendingIds = ref<Set<string>>(new Set())
+
+// Expandable failure/detail drawer rows
+const expandedIds = ref<Set<string>>(new Set())
 
 // Local session acknowledgment tracking for alert review triage
 const acknowledgedIds = ref<Set<string>>(new Set())
@@ -102,9 +110,30 @@ function toggleAcknowledge(id: string) {
   acknowledgedIds.value = next
 }
 
-async function loadHistory(append = false) {
+function isExpanded(id: string): boolean {
+  return expandedIds.value.has(id)
+}
+
+function toggleExpanded(id: string) {
+  const next = new Set(expandedIds.value)
+  if (next.has(id)) {
+    next.delete(id)
+  } else {
+    next.add(id)
+  }
+  expandedIds.value = next
+}
+
+function isResending(id: string): boolean {
+  return resendingIds.value.has(id)
+}
+
+async function loadHistory(append = false, isRefresh = false) {
+  const seq = ++loadSeq
   if (append) {
     loadingMore.value = true
+  } else if (isRefresh && deliveries.value.length > 0) {
+    refreshing.value = true
   } else {
     loading.value = true
   }
@@ -120,18 +149,23 @@ async function loadHistory(append = false) {
       }),
       append ? Promise.resolve(null) : integrationsApi.listNotificationChannels({ limit: 100 }),
     ])
+    if (seq !== loadSeq) return
     deliveries.value = append ? [...deliveries.value, ...hRes.items] : hRes.items
     nextCursor.value = hRes.pagination.next_cursor ?? null
     hasMore.value = hRes.pagination.has_more
     if (chRes) {
       channels.value = chRes.items
     }
-    updatedAt.value = new Date().toISOString()
+    markDataFresh()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
-    loadingMore.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      refreshing.value = false
+      loadingMore.value = false
+    }
   }
 }
 
@@ -151,8 +185,10 @@ async function openDetail(item: NotificationDelivery) {
 }
 
 async function handleResend(item: NotificationDelivery) {
-  if (!canWrite.value || resendingId.value) return
-  resendingId.value = item.id
+  if (!canWrite.value || resendingIds.value.has(item.id)) return
+  const nextBusy = new Set(resendingIds.value)
+  nextBusy.add(item.id)
+  resendingIds.value = nextBusy
   localError.value = null
   try {
     const accepted = await integrationsApi.resendNotification(item.id)
@@ -164,11 +200,20 @@ async function handleResend(item: NotificationDelivery) {
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
-    resendingId.value = null
+    const cleared = new Set(resendingIds.value)
+    cleared.delete(item.id)
+    resendingIds.value = cleared
   }
 }
 
+function closeUnsubscribeModal() {
+  unsubOpen.value = false
+  unsubForm.token = ''
+  unsubError.value = ''
+}
+
 async function handleUnsubscribe() {
+  if (unsubBusy.value) return
   unsubError.value = ''
   const token = unsubForm.token.trim()
   if (token.length < 16) {
@@ -181,8 +226,7 @@ async function handleUnsubscribe() {
     const res = await integrationsApi.unsubscribeNotification({ token })
     notice.value = res.unsubscribed ? '已确认退订该通知订阅。' : '退订请求已处理。'
     announceStatus(notice.value, 'polite')
-    unsubForm.token = ''
-    unsubOpen.value = false
+    closeUnsubscribeModal()
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
@@ -190,22 +234,32 @@ async function handleUnsubscribe() {
   }
 }
 
+function clearFilters() {
+  searchQuery.value = ''
+  statusFilter.value = ''
+  severityFilter.value = ''
+  void loadHistory(false, true)
+}
+
 onMounted(() => {
-  void loadHistory(false)
+  void loadHistory(false, false)
+})
+
+onBeforeUnmount(() => {
+  unsubForm.token = ''
+  unsubError.value = ''
 })
 </script>
 
 <template>
-  <section class="cp-int-page" data-testid="notifications-history-view">
-    <header class="cp-int-header">
-      <div class="cp-int-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="回执更新" />
-        <h1>告警事件与投递回执历史</h1>
-        <p class="cp-int-subtitle">
-          查看发件箱脱敏消息预览、通道受理回执、重试次数与失败原因；支持仅重发消息（绝不重复执行云端资源操作）。
-        </p>
-      </div>
-      <div class="cp-int-actions">
+  <section class="cp-page" data-testid="notifications-history-view">
+    <PageHeader
+      title="告警事件与投递回执"
+      :count="filteredDeliveries.length"
+      :count-label="`共 ${filteredDeliveries.length} 条投递回执`"
+      subtitle="查看发件箱脱敏消息预览、通道受理回执、重试次数与失败原因；支持仅重发消息（绝不重复执行云端资源操作）。"
+    >
+      <template #actions>
         <button type="button" class="cp-btn" data-testid="open-unsubscribe-btn" @click="unsubOpen = true">
           令牌退订
         </button>
@@ -213,17 +267,21 @@ onMounted(() => {
           type="button"
           class="cp-btn cp-btn-primary"
           data-testid="refresh-history-btn"
-          :disabled="loading"
-          @click="loadHistory(false)"
+          :disabled="loading || refreshing"
+          :aria-busy="refreshing"
+          @click="loadHistory(false, true)"
         >
-          ↻ 刷新回执
+          <CpIcon name="refresh" :size="16" />
+          <span>{{ refreshing ? '刷新中…' : '刷新回执' }}</span>
         </button>
-      </div>
-    </header>
+      </template>
 
-    <NotificationsNavTabs />
+      <template #below>
+        <NotificationsNavTabs />
+      </template>
+    </PageHeader>
 
-    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadHistory(false)" />
+    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadHistory(false, true)" />
 
     <div v-if="notice" class="cp-notice-box cp-notice-success" role="status" aria-live="polite" data-testid="history-notice">
       {{ notice }}
@@ -232,19 +290,19 @@ onMounted(() => {
     <div class="cp-stat-strip" aria-label="投递状态统计">
       <div class="cp-stat-tile">
         <div class="cp-stat-label">全部告警回执</div>
-        <div class="cp-stat-value" data-testid="stat-total">{{ summaryStats.total }}</div>
+        <div class="cp-stat-value cp-num" data-testid="stat-total">{{ summaryStats.total }}</div>
       </div>
       <div class="cp-stat-tile">
         <div class="cp-stat-label">已发送 / 已受理 (sent)</div>
-        <div class="cp-stat-value" style="color: var(--cp-success)" data-testid="stat-sent">{{ summaryStats.sent }}</div>
+        <div class="cp-stat-value cp-num" style="color: var(--cp-success)" data-testid="stat-sent">{{ summaryStats.sent }}</div>
       </div>
       <div class="cp-stat-tile">
         <div class="cp-stat-label">待投递 / 抑制延迟 (deferred)</div>
-        <div class="cp-stat-value" style="color: var(--cp-warning)" data-testid="stat-deferred">{{ summaryStats.deferred }}</div>
+        <div class="cp-stat-value cp-num" style="color: var(--cp-warning)" data-testid="stat-deferred">{{ summaryStats.deferred }}</div>
       </div>
       <div class="cp-stat-tile">
         <div class="cp-stat-label">投递失败 (failed)</div>
-        <div class="cp-stat-value" style="color: var(--cp-danger)" data-testid="stat-failed">{{ summaryStats.failed }}</div>
+        <div class="cp-stat-value cp-num" style="color: var(--cp-danger)" data-testid="stat-failed">{{ summaryStats.failed }}</div>
       </div>
     </div>
 
@@ -268,7 +326,7 @@ onMounted(() => {
             v-model="statusFilter"
             class="cp-select"
             data-testid="history-status-filter"
-            @change="loadHistory(false)"
+            @change="loadHistory(false, true)"
           >
             <option value="">全部状态</option>
             <option value="delivered">已送达 (delivered)</option>
@@ -297,131 +355,182 @@ onMounted(() => {
       </div>
     </div>
 
-    <div v-if="loading" class="cp-card" aria-busy="true" data-testid="history-loading">
-      <div class="cp-skeleton-line" style="width: 50%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 90%" />
+    <div v-if="loading" class="cp-table-card" style="padding: 20px" aria-busy="true" data-testid="history-loading">
+      <div class="cp-skeleton-line" style="width: 50%; margin-bottom: 12px" />
+      <div class="cp-skeleton-row" style="margin-bottom: 10px" />
+      <div class="cp-skeleton-row" />
     </div>
 
-    <div v-else-if="filteredDeliveries.length === 0" class="cp-card cp-empty-state" data-testid="history-empty">
-      <p>暂无符合筛选条件的告警事件或投递记录。</p>
-    </div>
+    <EmptyState
+      v-else-if="filteredDeliveries.length === 0"
+      icon="bell"
+      :title="searchQuery || statusFilter || severityFilter ? '没有符合筛选条件的投递记录' : '暂无告警事件与投递回执'"
+      :description="searchQuery || statusFilter || severityFilter ? '尝试清除筛选条件查看全部告警投递记录。' : '当发生实例、流量、DNS 或安全告警事件时，投递回执与脱敏失败原因将显示在此处。'"
+      data-testid="history-empty"
+    >
+      <template #actions>
+        <button
+          v-if="searchQuery || statusFilter || severityFilter"
+          type="button"
+          class="cp-btn"
+          @click="clearFilters"
+        >
+          清除筛选
+        </button>
+      </template>
+    </EmptyState>
 
     <template v-else>
-      <div class="cp-card cp-table-wrap">
-        <table class="cp-table" aria-label="通知投递历史与回执">
-          <thead>
-            <tr>
-              <th>告警事件 / 脱敏预览</th>
-              <th>严重级别 / 分类</th>
-              <th>目标渠道</th>
-              <th>投递状态 / 重试</th>
-              <th>回执与时间</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in filteredDeliveries" :key="item.id" :data-testid="`history-row-${item.id}`">
-              <td>
-                <strong>{{ redactPreviewText(item.title || item.category) }}</strong>
-                <div class="cp-field-help">
-                  事件：<code>{{ item.event_id }}</code>
-                  <span v-if="isAcknowledged(item.id)" class="cp-badge cp-badge-success" style="margin-left: 6px">
-                    ✓ 已确认知悉
-                  </span>
-                </div>
-                <div v-if="item.last_error" class="cp-field-error">
-                  错误：{{ redactPreviewText(item.last_error) }}
-                </div>
-              </td>
-              <td>
-                <div class="cp-chip-list">
-                  <span :class="SEVERITY_META[item.severity].badgeClass">
-                    {{ SEVERITY_META[item.severity].icon }} {{ SEVERITY_META[item.severity].label }}
-                  </span>
-                  <span class="cp-badge">{{ item.category }}</span>
-                </div>
-              </td>
-              <td>{{ channelLabel(item.channel_id) }}</td>
-              <td>
-                <span :class="DELIVERY_STATUS_META[item.status].badgeClass" :data-testid="`history-status-${item.id}`">
-                  {{ DELIVERY_STATUS_META[item.status].icon }} {{ DELIVERY_STATUS_META[item.status].label }}
-                </span>
-                <div class="cp-field-help">尝试次数：{{ item.attempt_count }}</div>
-              </td>
-              <td>
-                <div class="cp-field-help">回执：<code>{{ item.receipt_id || '—' }}</code></div>
-                <div class="cp-field-help">创建：{{ formatUtcDateTime(item.created_at) }}</div>
-                <div v-if="item.delivered_at" class="cp-field-help">
-                  送达：{{ formatUtcDateTime(item.delivered_at) }}
-                </div>
-              </td>
-              <td>
-                <div class="cp-row-actions">
-                  <button
-                    type="button"
-                    class="cp-btn cp-btn-sm"
-                    :data-testid="`inspect-history-${item.id}`"
-                    @click="openDetail(item)"
-                  >
-                    回执详情
-                  </button>
-                  <button
-                    type="button"
-                    class="cp-btn cp-btn-sm"
-                    :data-testid="`ack-history-${item.id}`"
-                    @click="toggleAcknowledge(item.id)"
-                  >
-                    {{ isAcknowledged(item.id) ? '取消确认' : '确认知悉' }}
-                  </button>
-                  <DisabledActionHint
-                    :id="`resend-history-hint-${item.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
+      <div class="cp-table-card">
+        <div class="cp-table-wrap">
+          <table class="cp-table" aria-label="通知投递历史与回执">
+            <thead>
+              <tr>
+                <th>告警事件 / 脱敏预览</th>
+                <th>严重级别 / 分类</th>
+                <th>目标渠道</th>
+                <th>投递状态 / 重试</th>
+                <th>回执与时间</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <template v-for="item in filteredDeliveries" :key="item.id">
+                <tr :data-testid="`history-row-${item.id}`">
+                  <td>
+                    <strong class="cp-int-breakable">{{ redactPreviewText(item.title || item.category) }}</strong>
+                    <div class="cp-field-help">
+                      事件：<code>{{ item.event_id }}</code>
+                      <span v-if="isAcknowledged(item.id)" class="cp-badge cp-badge-success" style="margin-left: 6px">
+                        ✓ 已确认知悉
+                      </span>
+                    </div>
+                    <div v-if="item.last_error" class="cp-field-error">
+                      错误：{{ redactPreviewText(item.last_error) }}
+                    </div>
+                  </td>
+                  <td>
+                    <div class="cp-chip-list">
+                      <span :class="SEVERITY_META[item.severity].badgeClass">
+                        {{ SEVERITY_META[item.severity].icon }} {{ SEVERITY_META[item.severity].label }}
+                      </span>
+                      <span class="cp-badge">{{ item.category }}</span>
+                    </div>
+                  </td>
+                  <td>{{ channelLabel(item.channel_id) }}</td>
+                  <td>
+                    <span :class="DELIVERY_STATUS_META[item.status].badgeClass" :data-testid="`history-status-${item.id}`">
+                      {{ DELIVERY_STATUS_META[item.status].icon }} {{ DELIVERY_STATUS_META[item.status].label }}
+                    </span>
+                    <div class="cp-field-help cp-num">尝试次数：{{ item.attempt_count }}</div>
+                  </td>
+                  <td>
+                    <div class="cp-field-help">回执：<code>{{ item.receipt_id || '—' }}</code></div>
+                    <div class="cp-field-help cp-num">创建：{{ formatUtcDateTime(item.created_at) }}</div>
+                    <div v-if="item.delivered_at" class="cp-field-help cp-num">
+                      送达：{{ formatUtcDateTime(item.delivered_at) }}
+                    </div>
+                  </td>
+                  <td>
+                    <div class="cp-row-actions">
                       <button
                         type="button"
-                        class="cp-btn cp-btn-sm cp-btn-primary"
-                        :data-testid="`resend-history-${item.id}`"
-                        :disabled="disabled || resendingId === item.id"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="handleResend(item)"
+                        class="cp-btn cp-btn-sm"
+                        :aria-expanded="isExpanded(item.id)"
+                        :data-testid="`expand-history-${item.id}`"
+                        @click="toggleExpanded(item.id)"
                       >
-                        {{ resendingId === item.id ? '重发中…' : '仅重发消息' }}
+                        <CpIcon :name="isExpanded(item.id) ? 'chevron-down' : 'chevron-right'" :size="14" />
+                        <span>{{ isExpanded(item.id) ? '收起' : '展开' }}</span>
                       </button>
-                    </template>
-                  </DisabledActionHint>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm"
+                        :data-testid="`inspect-history-${item.id}`"
+                        @click="openDetail(item)"
+                      >
+                        回执详情
+                      </button>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm"
+                        :data-testid="`ack-history-${item.id}`"
+                        @click="toggleAcknowledge(item.id)"
+                      >
+                        {{ isAcknowledged(item.id) ? '取消确认' : '确认知悉' }}
+                      </button>
+                      <DisabledActionHint
+                        :id="`resend-history-hint-${item.id}`"
+                        :disabled="!canWrite"
+                        reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                      >
+                        <template #default="{ describedBy, title, disabled }">
+                          <button
+                            type="button"
+                            class="cp-btn cp-btn-sm cp-btn-primary"
+                            :data-testid="`resend-history-${item.id}`"
+                            :disabled="disabled || isResending(item.id)"
+                            :aria-busy="isResending(item.id)"
+                            :aria-describedby="describedBy"
+                            :title="title"
+                            @click="handleResend(item)"
+                          >
+                            {{ isResending(item.id) ? '重发中…' : '仅重发消息' }}
+                          </button>
+                        </template>
+                      </DisabledActionHint>
+                    </div>
+                  </td>
+                </tr>
+                <tr v-if="isExpanded(item.id)" :data-testid="`history-expanded-${item.id}`" class="cp-int-expanded-row">
+                  <td colspan="6">
+                    <div class="cp-int-expanded-drawer">
+                      <div>
+                        <span class="cp-int-kv-label">脱敏通知摘要：</span>
+                        <code>{{ redactPreviewText(item.title || item.category) }}</code>
+                      </div>
+                      <div v-if="item.last_error">
+                        <span class="cp-int-kv-label">脱敏失败原因：</span>
+                        <code class="cp-field-error">{{ redactPreviewText(item.last_error) }}</code>
+                      </div>
+                      <div class="cp-field-help">
+                        投递 ID：<code>{{ item.id }}</code> · 回执 ID：<code>{{ item.receipt_id || '暂无' }}</code>
+                      </div>
+                    </div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="cp-mobile-cards" aria-label="通知投递历史卡片">
         <article v-for="item in filteredDeliveries" :key="`m-${item.id}`" class="cp-mobile-card">
           <div class="cp-mobile-card-row">
-            <strong>{{ redactPreviewText(item.title || item.category) }}</strong>
+            <strong class="cp-int-breakable">{{ redactPreviewText(item.title || item.category) }}</strong>
             <span :class="SEVERITY_META[item.severity].badgeClass">
               {{ SEVERITY_META[item.severity].icon }} {{ item.severity }}
             </span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>状态</span>
+            <span class="cp-text-muted">状态</span>
             <span :class="DELIVERY_STATUS_META[item.status].badgeClass">
               {{ DELIVERY_STATUS_META[item.status].label }} (重试 {{ item.attempt_count }})
             </span>
+          </div>
+          <div v-if="item.last_error" class="cp-field-error">
+            {{ redactPreviewText(item.last_error) }}
           </div>
           <div class="cp-row-actions">
             <button type="button" class="cp-btn cp-btn-sm" @click="openDetail(item)">详情</button>
             <button
               type="button"
               class="cp-btn cp-btn-sm cp-btn-primary"
-              :disabled="!canWrite || resendingId === item.id"
+              :disabled="!canWrite || isResending(item.id)"
               @click="handleResend(item)"
             >
-              仅重发消息
+              {{ isResending(item.id) ? '重发中…' : '仅重发消息' }}
             </button>
           </div>
         </article>
@@ -433,7 +542,7 @@ onMounted(() => {
           class="cp-btn"
           :disabled="loadingMore"
           data-testid="load-more-history-btn"
-          @click="loadHistory(true)"
+          @click="loadHistory(true, false)"
         >
           {{ loadingMore ? '加载中…' : '加载更多历史回执' }}
         </button>
@@ -451,19 +560,19 @@ onMounted(() => {
         <div class="cp-grid-2">
           <div>
             <div class="cp-field-help">投递记录 ID</div>
-            <code>{{ detailItem.id }}</code>
+            <code class="cp-int-breakable">{{ detailItem.id }}</code>
           </div>
           <div>
             <div class="cp-field-help">关联事件 ID</div>
-            <code>{{ detailItem.event_id }}</code>
+            <code class="cp-int-breakable">{{ detailItem.event_id }}</code>
           </div>
           <div>
             <div class="cp-field-help">通道受理回执 ID</div>
-            <code>{{ detailItem.receipt_id || '尚未取得回执' }}</code>
+            <code class="cp-int-breakable">{{ detailItem.receipt_id || '尚未取得回执' }}</code>
           </div>
           <div>
             <div class="cp-field-help">当前状态 / 重试次数</div>
-            <strong>{{ DELIVERY_STATUS_META[detailItem.status].label }}（{{ detailItem.attempt_count }} 次）</strong>
+            <strong class="cp-num">{{ DELIVERY_STATUS_META[detailItem.status].label }}（{{ detailItem.attempt_count }} 次）</strong>
           </div>
         </div>
         <div class="cp-field-group">
@@ -480,7 +589,7 @@ onMounted(() => {
     <IntegrationsModal
       :open="unsubOpen"
       title="一次性令牌退订"
-      @close="unsubOpen = false"
+      @close="closeUnsubscribeModal"
     >
       <form class="cp-form-stack" @submit.prevent="handleUnsubscribe">
         <div class="cp-field-group">
@@ -493,9 +602,9 @@ onMounted(() => {
             data-testid="unsub-token-input"
           />
         </div>
-        <p v-if="unsubError" class="cp-field-error" role="alert">{{ unsubError }}</p>
+        <p v-if="unsubError" class="cp-field-error" role="alert" data-testid="unsub-error">{{ unsubError }}</p>
         <div class="cp-row-actions" style="justify-content: flex-end">
-          <button type="button" class="cp-btn" @click="unsubOpen = false">取消</button>
+          <button type="button" class="cp-btn" data-testid="unsub-cancel-btn" @click="closeUnsubscribeModal">取消</button>
           <button type="submit" class="cp-btn cp-btn-primary" :disabled="unsubBusy" data-testid="unsub-submit-btn">
             {{ unsubBusy ? '提交中…' : '确认退订' }}
           </button>
@@ -504,3 +613,27 @@ onMounted(() => {
     </IntegrationsModal>
   </section>
 </template>
+
+<style scoped>
+.cp-int-breakable {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.cp-int-expanded-row td {
+  background: var(--cp-surface-muted);
+}
+
+.cp-int-expanded-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 4px;
+  font-size: 13px;
+}
+
+.cp-int-kv-label {
+  color: var(--cp-text-muted);
+  font-weight: 600;
+}
+</style>

@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import { acquireConfirmationToken, consoleApi, ensureRecentReauth } from '../api'
+import ConsoleSubnav, { type ConsoleSubnavTab } from '../components/ConsoleSubnav.vue'
 import '../console.css'
 import {
+  canResumeReconciledMutations,
   formatDateTime,
   formatDurationSeconds,
+  getReconciliationResumeBlockReason,
   isCloudMetadataTarget,
   isValidCidrSyntax,
 } from '../helpers'
@@ -16,6 +22,20 @@ import {
 const auth = useAuthStore()
 const isSuperAdmin = computed(() => auth.isSuperAdmin.value)
 const userTimezone = computed(() => auth.state.user?.timezone || 'Asia/Shanghai')
+
+const settingsTabs = computed<ConsoleSubnavTab[]>(() => {
+  const base: ConsoleSubnavTab[] = [
+    { label: '个人资料与偏好', to: '/settings' },
+    { label: '我的配额', to: '/settings/quotas' },
+    { label: '多因素与会话', to: '/settings/security' },
+    { label: 'API 令牌', to: '/settings/tokens' },
+  ]
+  if (isSuperAdmin.value) {
+    base.push({ label: '加密备份与恢复', to: '/settings/backups' })
+  }
+  base.push({ label: '系统信息与健康', to: '/settings/system' })
+  return base
+})
 
 const loading = ref(true)
 const localError = ref<ApiError | null>(null)
@@ -40,6 +60,19 @@ const resumingMutations = ref(false)
 const allowlistCidrs = ref<string[]>([])
 const newCidr = ref('')
 const savingAllowlist = ref(false)
+
+const canResumeMutations = computed(() => canResumeReconciledMutations(reconciliation.value))
+const resumeBlockedReason = computed(() => getReconciliationResumeBlockReason(reconciliation.value))
+
+function clearAdminState() {
+  metrics.value = null
+  maintenance.value = null
+  maintenanceReason.value = ''
+  reconciliation.value = null
+  allowlistCidrs.value = []
+  newCidr.value = ''
+  validationError.value = ''
+}
 
 async function loadSystemData() {
   loading.value = true
@@ -66,6 +99,8 @@ async function loadSystemData() {
       maintenanceReason.value = maintRes.reason ?? ''
       reconciliation.value = reconRes
       allowlistCidrs.value = [...egressRes.allowed_cidrs]
+    } else {
+      clearAdminState()
     }
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
@@ -206,7 +241,11 @@ async function saveAllowlist() {
   }
 }
 
-watch(isSuperAdmin, () => {
+watch(isSuperAdmin, (admin) => {
+  if (!admin) {
+    clearAdminState()
+    return
+  }
   void loadSystemData()
 })
 
@@ -216,23 +255,21 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="cp-console-page" data-testid="system-info-page">
-    <header class="cp-console-header">
-      <div class="cp-console-title-group">
+  <section class="cp-page" data-testid="system-info-page">
+    <PageHeader
+      title="系统信息、维护模式与健康状态"
+      :subtitle="
+        isSuperAdmin
+          ? '查看版本架构与健康探针，管理维护模式、恢复后只读对账与显式内网出站白名单（永不允许 169.254.169.254）'
+          : '查看系统版本、运行时间与存活/就绪健康探针状态'
+      "
+    >
+      <template #badge>
         <span class="cp-badge cp-badge-primary">
           {{ isSuperAdmin ? '管理员系统治理视图' : '系统版本与健康只读视图' }}
         </span>
-        <h1>系统信息、维护模式与健康状态</h1>
-        <p class="cp-console-subtitle">
-          <template v-if="isSuperAdmin">
-            查看版本架构与健康探针，管理维护模式、恢复后只读对账与显式内网出站白名单（永不允许 169.254.169.254）。
-          </template>
-          <template v-else>
-            查看系统版本、运行时间与存活/就绪健康探针状态。
-          </template>
-        </p>
-      </div>
-      <div class="cp-console-actions">
+      </template>
+      <template #actions>
         <DisabledActionHint
           v-if="!isSuperAdmin"
           id="system-admin-disabled"
@@ -240,19 +277,13 @@ onMounted(() => {
           reason="维护模式、只读对账与出站内网白名单仅限超级管理员操作"
         />
         <button type="button" class="cp-btn" :disabled="loading" data-testid="system-refresh-btn" @click="loadSystemData">
-          {{ loading ? '刷新中…' : '刷新状态' }}
+          <CpIcon name="refresh" :size="16" />
+          <span>{{ loading ? '刷新中…' : '刷新状态' }}</span>
         </button>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
-    <nav class="cp-tabs" aria-label="系统与个人设置导航">
-      <router-link class="cp-tab-btn" to="/settings">个人资料与偏好</router-link>
-      <router-link class="cp-tab-btn" to="/settings/quotas">我的配额</router-link>
-      <router-link class="cp-tab-btn" to="/settings/security">多因素与会话</router-link>
-      <router-link class="cp-tab-btn" to="/settings/tokens">API 令牌</router-link>
-      <router-link v-if="isSuperAdmin" class="cp-tab-btn" to="/settings/backups">加密备份与恢复</router-link>
-      <router-link class="cp-tab-btn active" to="/settings/system">系统信息与健康</router-link>
-    </nav>
+    <ConsoleSubnav :tabs="settingsTabs" aria-label="系统与个人设置导航" />
 
     <ErrorBanner
       :error="localError"
@@ -269,24 +300,27 @@ onMounted(() => {
       {{ notice }}
     </div>
 
-    <div v-if="loading && !sysInfo" class="cp-card" aria-busy="true">正在加载系统信息与健康状态…</div>
+    <div v-if="loading && !sysInfo" class="cp-grid-2" aria-busy="true">
+      <div class="cp-skeleton-card" />
+      <div class="cp-skeleton-card" />
+    </div>
 
     <template v-else>
       <div class="cp-grid-2">
         <section v-if="sysInfo" class="cp-card" aria-label="版本与运行时信息" data-testid="system-version-card">
-          <h2 style="margin: 0 0 10px; font-size: 16px">版本与功能开关</h2>
-          <div class="cp-form-stack" style="gap: 8px">
+          <h2 style="margin: 0 0 12px; font-size: 18px">版本与功能开关</h2>
+          <div class="cp-form-stack" style="gap: 10px">
             <div class="cp-mobile-card-row">
               <span>版本 / Commit</span>
-              <code>{{ sysInfo.version }} ({{ sysInfo.git_commit }})</code>
+              <code class="cp-mono">{{ sysInfo.version }} ({{ sysInfo.git_commit }})</code>
             </div>
             <div class="cp-mobile-card-row">
               <span>CPU 架构</span>
-              <code>{{ sysInfo.arch }}</code>
+              <code class="cp-mono">{{ sysInfo.arch }}</code>
             </div>
             <div class="cp-mobile-card-row">
               <span>运行时长</span>
-              <strong>{{ formatDurationSeconds(sysInfo.uptime_seconds) }}</strong>
+              <strong class="cp-num">{{ formatDurationSeconds(sysInfo.uptime_seconds) }}</strong>
             </div>
             <div class="cp-mobile-card-row">
               <span>维护模式</span>
@@ -306,7 +340,7 @@ onMounted(() => {
         </section>
 
         <section class="cp-card" aria-label="健康检查探针" data-testid="system-health-card">
-          <h2 style="margin: 0 0 10px; font-size: 16px">健康检查探针 (Live / Ready)</h2>
+          <h2 style="margin: 0 0 12px; font-size: 18px">健康检查探针 (Live / Ready)</h2>
           <div class="cp-form-stack" style="gap: 10px">
             <div v-if="healthLive" class="cp-notice-box">
               <div class="cp-mobile-card-row">
@@ -317,7 +351,7 @@ onMounted(() => {
               </div>
               <div v-for="(val, key) in healthLive.checks" :key="`live-${key}`" class="cp-mobile-card-row">
                 <span>{{ key }}</span>
-                <code>{{ val }}</code>
+                <code class="cp-mono">{{ val }}</code>
               </div>
             </div>
 
@@ -339,7 +373,7 @@ onMounted(() => {
               </div>
               <div v-for="(val, key) in healthReady.checks" :key="`ready-${key}`" class="cp-mobile-card-row">
                 <span>{{ key }}</span>
-                <code>{{ val }}</code>
+                <code class="cp-mono">{{ val }}</code>
               </div>
             </div>
           </div>
@@ -350,8 +384,8 @@ onMounted(() => {
       <template v-if="isSuperAdmin">
         <div class="cp-grid-2" data-testid="system-admin-controls">
           <section v-if="maintenance" class="cp-card" aria-label="维护模式控制">
-            <div class="cp-console-header" style="margin-bottom: 10px">
-              <h2 style="margin: 0; font-size: 16px">维护模式控制 (Re-auth + 确认令牌)</h2>
+            <div class="cp-console-header" style="margin-bottom: 12px">
+              <h2 style="margin: 0; font-size: 18px">维护模式控制 (Re-auth + 确认令牌)</h2>
               <span class="cp-badge" :class="maintenance.enabled ? 'cp-badge-warning' : 'cp-badge-success'">
                 {{ maintenance.enabled ? '已开启' : '未开启' }}
               </span>
@@ -363,12 +397,12 @@ onMounted(() => {
                   id="sys-maint-reason"
                   v-model="maintenanceReason"
                   type="text"
-                  class="cp-input-inline"
+                  class="cp-input"
                   maxlength="500"
                   placeholder="例如 例行数据库备份恢复演练"
                 />
               </div>
-              <p class="cp-field-help">
+              <p class="cp-field-help cp-num">
                 最后更新：{{ formatDateTime(maintenance.updated_at, userTimezone) }}
               </p>
               <div class="cp-row-actions">
@@ -386,39 +420,69 @@ onMounted(() => {
             </div>
           </section>
 
-          <section v-if="reconciliation" class="cp-card" aria-label="恢复后只读对账">
-            <div class="cp-console-header" style="margin-bottom: 10px">
-              <h2 style="margin: 0; font-size: 16px">只读对账与变更门禁</h2>
-              <span class="cp-badge" :class="reconciliation.mutations_paused ? 'cp-badge-danger' : 'cp-badge-success'">
-                {{ reconciliation.mutations_paused ? '写操作已冻结' : '允许写操作' }}
-              </span>
+          <section v-if="reconciliation" class="cp-card" aria-label="恢复后只读对账" data-testid="sys-reconciliation-card">
+            <div class="cp-console-header" style="margin-bottom: 12px">
+              <h2 style="margin: 0; font-size: 18px">只读对账与变更门禁</h2>
+              <div class="cp-row-actions">
+                <span
+                  v-if="reconciliation.reconciliation_running"
+                  class="cp-badge cp-badge-warning"
+                  data-testid="sys-recon-running-badge"
+                >
+                  对账运行中
+                </span>
+                <span class="cp-badge" :class="reconciliation.mutations_paused ? 'cp-badge-danger' : 'cp-badge-success'">
+                  {{ reconciliation.mutations_paused ? '写操作已冻结' : '允许写操作' }}
+                </span>
+              </div>
             </div>
-            <div class="cp-notice-box cp-form-stack" style="gap: 6px; margin-bottom: 10px">
+            <div class="cp-notice-box cp-form-stack" style="gap: 6px; margin-bottom: 12px">
               <div class="cp-mobile-card-row">
                 <span>冻结授权 / 未知任务 / 待对账倒计时</span>
-                <strong>
+                <strong class="cp-num">
                   {{ reconciliation.frozen_grants_count }} / {{ reconciliation.unknown_jobs_count }} / {{ reconciliation.reconciling_countdowns_count }}
                 </strong>
               </div>
               <div class="cp-mobile-card-row">
+                <span>对账运行状态</span>
+                <strong data-testid="sys-recon-running-status">
+                  {{ reconciliation.reconciliation_running ? '运行中 (reconciliation_running)' : '空闲' }}
+                </strong>
+              </div>
+              <div class="cp-mobile-card-row">
+                <span>最近恢复时间</span>
+                <span class="cp-num" data-testid="sys-recon-last-restore">
+                  {{ formatDateTime(reconciliation.last_restore_at, userTimezone) }}
+                </span>
+              </div>
+              <div class="cp-mobile-card-row">
                 <span>最近对账时间</span>
-                <span>{{ formatDateTime(reconciliation.last_reconciled_at, userTimezone) }}</span>
+                <span class="cp-num" data-testid="sys-recon-last-reconciled">
+                  {{ formatDateTime(reconciliation.last_reconciled_at, userTimezone) }}
+                </span>
               </div>
             </div>
+            <DisabledActionHint
+              v-if="resumeBlockedReason"
+              id="sys-recon-resume-blocked"
+              :disabled="true"
+              :reason="resumeBlockedReason"
+              style="margin-bottom: 10px"
+            />
             <div class="cp-row-actions">
               <button
                 type="button"
                 class="cp-btn"
-                :disabled="runningRecon"
+                :disabled="runningRecon || Boolean(reconciliation.reconciliation_running)"
                 data-testid="sys-recon-run-btn"
                 @click="handleRunReconciliation"
               >
-                {{ runningRecon ? '启动中…' : '触发只读对账' }}
+                {{ runningRecon || reconciliation.reconciliation_running ? '对账运行中…' : '触发只读对账' }}
               </button>
               <button
                 type="button"
                 class="cp-btn cp-btn-primary"
-                :disabled="resumingMutations || !reconciliation.mutations_paused"
+                :disabled="resumingMutations || !canResumeMutations"
                 data-testid="sys-recon-resume-btn"
                 @click="handleResumeMutations"
               >
@@ -429,9 +493,9 @@ onMounted(() => {
         </div>
 
         <section class="cp-card" aria-label="显式内网出站白名单" data-testid="egress-allowlist-card">
-          <div class="cp-console-header" style="margin-bottom: 10px">
+          <div class="cp-console-header" style="margin-bottom: 12px">
             <div>
-              <h2 style="margin: 0; font-size: 16px">显式内网出站白名单 (Egress Allowlist)</h2>
+              <h2 style="margin: 0; font-size: 18px">显式内网出站白名单 (Egress Allowlist)</h2>
               <p class="cp-console-subtitle">
                 仅允许自建 Bark / SMTP / Webhook 访问以下显式配置的私有网段；云元数据地址 <code>169.254.169.254</code> 保持永久硬阻断。
               </p>
@@ -464,15 +528,18 @@ onMounted(() => {
             </button>
           </div>
 
-          <div v-if="allowlistCidrs.length === 0" class="cp-empty-state">
-            当前未配置显式允许的内网 CIDR（所有内网出站请求默认拒绝）。
-          </div>
+          <EmptyState
+            v-if="allowlistCidrs.length === 0"
+            icon="shield"
+            title="未配置显式允许的内网 CIDR"
+            description="所有内网出站请求默认拒绝，可按需添加私有网段。"
+          />
           <div v-else class="cp-chip-list" data-testid="egress-cidr-list">
             <span v-for="cidr in allowlistCidrs" :key="cidr" class="cp-badge cp-badge-primary">
-              <code>{{ cidr }}</code>
+              <code class="cp-mono">{{ cidr }}</code>
               <button
                 type="button"
-                class="cp-btn cp-btn-sm"
+                class="cp-btn cp-btn-sm cp-btn-ghost"
                 style="min-height: 22px; padding: 0 6px; margin-left: 4px"
                 :aria-label="`移除 ${cidr}`"
                 @click="removeCidr(cidr)"
@@ -484,7 +551,7 @@ onMounted(() => {
         </section>
 
         <section v-if="metrics" class="cp-card" aria-label="受限系统运行指标" data-testid="system-metrics-card">
-          <h2 style="margin: 0 0 10px; font-size: 16px">系统运行可观测性指标</h2>
+          <h2 style="margin: 0 0 10px; font-size: 18px">系统运行可观测性指标</h2>
           <pre class="cp-code-box">{{ JSON.stringify(metrics, null, 2) }}</pre>
         </section>
       </template>

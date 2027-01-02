@@ -66,6 +66,8 @@ describe('SchedulesView & SnapshotPoliciesView', () => {
     const roWrapper = mount(SchedulesView, { global: { plugins: [router] } })
     await flushPromises()
 
+    expect(roWrapper.find('[data-testid="page-header"]').exists()).toBe(true)
+    expect(roWrapper.find('[data-testid="subnav-schedules"]').exists()).toBe(true)
     expect(
       (roWrapper.get('[data-testid="open-create-schedule-btn"]').element as HTMLButtonElement)
         .disabled,
@@ -75,6 +77,12 @@ describe('SchedulesView & SnapshotPoliciesView', () => {
         .disabled,
     ).toBe(true)
     expect(roWrapper.findAll('[data-testid="disabled-action-reason"]').length).toBeGreaterThan(0)
+
+    // Verify EmptyState when filter matches nothing
+    await roWrapper.get('[data-testid="schedules-search-input"]').setValue('nonexistent-xyz')
+    expect(roWrapper.find('[data-testid="schedules-empty"]').exists()).toBe(true)
+    await roWrapper.get('[data-testid="clear-schedules-filters-btn"]').trigger('click')
+    expect(roWrapper.find('[data-testid="schedules-table"]').exists()).toBe(true)
     roWrapper.unmount()
 
     // 2. Member role: dry-run preview + expire_destroy confirmation token flow
@@ -165,10 +173,14 @@ describe('SchedulesView & SnapshotPoliciesView', () => {
       throw new Error(`Unexpected GET ${String(path)}`)
     })
 
-    // Readonly blocked
+    // Readonly blocked, /snapshots entry visible
     setAuthenticatedUser(MOCK_USERS.readonly)
     const roWrapper = mount(SnapshotPoliciesView, { global: { plugins: [router] } })
     await flushPromises()
+    expect(roWrapper.find('[data-testid="goto-snapshots-link"]').exists()).toBe(true)
+    expect(
+      roWrapper.get('[data-testid="goto-snapshots-link"]').attributes('href'),
+    ).toBe('/snapshots')
     expect(
       (roWrapper.get('[data-testid="open-create-snapshot-policy-btn"]').element as HTMLButtonElement)
         .disabled,

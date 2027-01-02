@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { announceStatus, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
 import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import TrafficSubnav from '../components/TrafficSubnav.vue'
 import { acquireTrafficConfirmationToken, ensureTrafficReauth, trafficApi } from '../api'
 import {
   COMPLETENESS_META,
   LEDGER_EVENT_META,
+  formatBytesBinary,
   formatBytesDecimal,
-  formatBytesDual,
   formatUtcDateTime,
   getRegionalAllowanceInfo,
+  safeQuotaPercent,
 } from '../helpers'
 import '../traffic.css'
 
@@ -39,6 +43,8 @@ const pendingGrantAction = ref<{
   instance: ApiSchemas['InstanceSummary']
   grant: boolean
 } | null>(null)
+
+let detailLoadSeq = 0
 
 const poolRule = computed(
   () =>
@@ -68,6 +74,11 @@ const regionalInfo = computed(() =>
   pool.value ? getRegionalAllowanceInfo(pool.value.region) : null,
 )
 
+const poolQuotaPct = computed(() => {
+  if (!pool.value) return null
+  return safeQuotaPercent(pool.value.used_bytes, pool.value.total_allowance_bytes)
+})
+
 function isInstanceGranted(inst: ApiSchemas['InstanceSummary']): boolean {
   if (poolRule.value) {
     return authorizedInstanceIds.value.has(inst.id)
@@ -75,17 +86,30 @@ function isInstanceGranted(inst: ApiSchemas['InstanceSummary']): boolean {
   return inst.auto_destroy_authorized
 }
 
+function clearStalePoolState() {
+  pool.value = null
+  ledgerEvents.value = []
+  allInstances.value = []
+  rules.value = []
+  pendingGrantAction.value = null
+  actionFeedback.value = null
+  localError.value = null
+  updatedAt.value = null
+}
+
 async function loadPoolDetail() {
   if (!isAdmin.value || !poolId.value) {
     loading.value = false
     return
   }
+  const reqId = ++detailLoadSeq
+  const targetPoolId = poolId.value
   loading.value = true
   localError.value = null
   try {
     const [poolRes, ledgerRes, instRes, rulesRes] = await Promise.all([
-      trafficApi.getSharedPool(poolId.value),
-      trafficApi.getSharedPoolLedger(poolId.value, {
+      trafficApi.getSharedPool(targetPoolId),
+      trafficApi.getSharedPoolLedger(targetPoolId, {
         limit: 100,
         sort_by: 'occurred_at',
         sort_dir: 'desc',
@@ -93,29 +117,42 @@ async function loadPoolDetail() {
       trafficApi.listInstances({ limit: 200 }),
       trafficApi.listTrafficRules({ limit: 100 }),
     ])
+    if (reqId !== detailLoadSeq || targetPoolId !== poolId.value) return
     pool.value = poolRes
     ledgerEvents.value = ledgerRes.items
     allInstances.value = instRes.items
     rules.value = rulesRes.items
     updatedAt.value = new Date().toISOString()
   } catch (err) {
+    if (reqId !== detailLoadSeq || targetPoolId !== poolId.value) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
+    if (reqId === detailLoadSeq) {
+      loading.value = false
+    }
   }
 }
 
 function openGrantModal(instance: ApiSchemas['InstanceSummary'], grant: boolean) {
   if (!isAdmin.value) return
+  localError.value = null
   pendingGrantAction.value = { instance, grant }
 }
 
 async function confirmGrantChange() {
   const act = pendingGrantAction.value
-  if (!act || !pool.value || mutatingGrant.value) return
+  const currentPool = pool.value
+  if (!act || !currentPool || mutatingGrant.value) return
+
+  const targetPoolId = currentPool.id
   mutatingGrant.value = true
   localError.value = null
   actionFeedback.value = null
+
+  // Snapshot previous authoritative rule state (no optimistic mutation before commit)
+  const previousRules = rules.value
+  const previousInstances = allInstances.value
+
   try {
     const nextIds = new Set(authorizedInstanceIds.value)
     if (act.grant) {
@@ -127,7 +164,7 @@ async function confirmGrantChange() {
     const existing = poolRule.value
     const payload: ApiSchemas['CreateTrafficRuleRequest'] = {
       scope_type: 'shared_pool',
-      scope_id: pool.value.id,
+      scope_id: currentPool.id,
       enabled: existing?.enabled ?? true,
       tiers:
         existing?.tiers && existing.tiers.length > 0
@@ -162,7 +199,7 @@ async function confirmGrantChange() {
       params: existing ? { id: existing.id, body: payload } : payload,
     })
 
-    if (!token) {
+    if (!token || targetPoolId !== poolId.value) {
       mutatingGrant.value = false
       return
     }
@@ -173,6 +210,8 @@ async function confirmGrantChange() {
       await trafficApi.createTrafficRule(payload, token)
     }
 
+    if (targetPoolId !== poolId.value) return
+
     actionFeedback.value = act.grant
       ? `已授予实例 ${act.instance.alias} (gen=${act.instance.generation}) 共享池自动销毁资格`
       : `已撤销实例 ${act.instance.alias} 的共享池自动销毁资格`
@@ -180,11 +219,24 @@ async function confirmGrantChange() {
     announceStatus(actionFeedback.value, 'polite')
     await loadPoolDetail()
   } catch (err) {
-    if (err instanceof ApiError) localError.value = err
+    // Revert cleanly to prior authoritative state on grant failure
+    rules.value = previousRules
+    allInstances.value = previousInstances
+    pendingGrantAction.value = null
+    if (err instanceof ApiError) {
+      localError.value = err
+    }
   } finally {
     mutatingGrant.value = false
   }
 }
+
+watch(poolId, (nextId, prevId) => {
+  if (nextId !== prevId) {
+    clearStalePoolState()
+    void loadPoolDetail()
+  }
+})
 
 onMounted(() => {
   void loadPoolDetail()
@@ -192,24 +244,41 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="cp-traffic-page" aria-labelledby="pool-detail-heading">
-    <div class="cp-traffic-header">
-      <div class="cp-traffic-title-group">
-        <span class="cp-badge cp-badge-primary">NET-02 / NET-03 共享流量池账本详情</span>
-        <h1 id="pool-detail-heading">
-          {{ pool ? `${pool.account_alias || pool.account_id} · ${pool.region} · ${pool.bundle_equivalence_group}` : '共享流量池账本详情' }}
-        </h1>
-        <p class="cp-traffic-subtitle">
-          查看成员实例拆分、区域半额/全额口径、逐实例自动销毁授权（TrafficPoolAutoDestroyGrant）及历史账本事件流。
-        </p>
-      </div>
-      <div class="cp-traffic-actions">
+  <section class="cp-page cp-traffic-page" aria-label="共享流量池账本详情">
+    <PageHeader
+      :title="
+        pool
+          ? `${pool.account_alias || pool.account_id} · ${pool.region} · ${pool.bundle_equivalence_group}`
+          : '共享流量池账本详情'
+      "
+      subtitle="查看成员实例拆分、区域半额/全额口径、逐实例自动销毁授权（TrafficPoolAutoDestroyGrant）及历史账本事件流。"
+      back-to="/traffic/pools"
+      back-label="共享流量池"
+      :breadcrumb="pool ? pool.period : '账本详情'"
+      :show-search-link="true"
+      :show-bell-link="true"
+    >
+      <template #badge>
+        <span class="cp-badge cp-badge-primary">NET-02 / NET-03 账本详情</span>
         <DataFreshnessBadge :updated-at="updatedAt" />
-        <RouterLink to="/traffic/pools" class="cp-btn cp-btn-sm">返回共享池列表</RouterLink>
-      </div>
-    </div>
-
-    <TrafficSubnav />
+      </template>
+      <template #actions>
+        <button
+          v-if="isAdmin"
+          type="button"
+          class="cp-btn cp-btn-sm"
+          :disabled="loading"
+          :aria-busy="loading"
+          @click="loadPoolDetail"
+        >
+          <CpIcon name="refresh" :size="15" />
+          <span>刷新详情</span>
+        </button>
+      </template>
+      <template #below>
+        <TrafficSubnav />
+      </template>
+    </PageHeader>
 
     <div
       v-if="!isAdmin"
@@ -233,9 +302,17 @@ onMounted(() => {
         {{ actionFeedback }}
       </div>
 
-      <div v-if="loading" class="cp-card">
-        <div class="cp-skeleton-line" style="width: 80%; margin-bottom: 8px" />
-        <div class="cp-skeleton-line" style="width: 60%" />
+      <div v-if="loading" class="cp-form-stack" aria-busy="true">
+        <div class="cp-grid-4">
+          <div v-for="idx in 4" :key="idx" class="cp-skeleton-card">
+            <div class="cp-skeleton-line" style="width: 45%" />
+            <div class="cp-skeleton-line" style="width: 75%; height: 26px" />
+          </div>
+        </div>
+        <div class="cp-card">
+          <div class="cp-skeleton-row" />
+          <div class="cp-skeleton-row" style="margin-top: 10px" />
+        </div>
       </div>
 
       <template v-else-if="pool">
@@ -259,7 +336,8 @@ onMounted(() => {
         >
           <strong>待核验 / 估算警告：</strong>
           当前池完整度为 <code>{{ pool.completeness }}</code>，
-          待核验桶流量：{{ formatBytesDual(pool.pending_verification_bytes ?? 0) }}。
+          待核验桶流量：{{ formatBytesBinary(pool.pending_verification_bytes ?? 0) }}
+          （{{ formatBytesDecimal(pool.pending_verification_bytes ?? 0) }}）。
           无法拆分或未核验的历史额度变化不得触发自动销毁，也不能用新增实例冲销已产生超额费用。
         </div>
 
@@ -267,23 +345,47 @@ onMounted(() => {
         <div class="cp-grid-4">
           <div class="cp-card cp-metric-card">
             <span class="cp-metric-label">并存总配额</span>
-            <strong class="cp-metric-value">{{ formatBytesDecimal(pool.total_allowance_bytes) }}</strong>
-            <span class="cp-metric-meta">{{ formatBytesDual(pool.total_allowance_bytes) }}</span>
+            <strong class="cp-metric-value cp-num">
+              {{ pool.total_allowance_bytes > 0 ? formatBytesBinary(pool.total_allowance_bytes) : '未知 / 无限额' }}
+            </strong>
+            <span class="cp-metric-meta cp-num">
+              {{ pool.total_allowance_bytes > 0 ? formatBytesDecimal(pool.total_allowance_bytes) : '分母未知，隐藏比例条' }}
+            </span>
           </div>
           <div class="cp-card cp-metric-card">
             <span class="cp-metric-label">当期已用总量</span>
-            <strong class="cp-metric-value">{{ formatBytesDecimal(pool.used_bytes) }}</strong>
-            <span class="cp-metric-meta">账期：{{ pool.period }}</span>
+            <strong class="cp-metric-value cp-num">{{ formatBytesBinary(pool.used_bytes) }}</strong>
+            <span class="cp-metric-meta cp-num">
+              UTC 账期：{{ pool.period }} · {{ formatBytesDecimal(pool.used_bytes) }}
+            </span>
           </div>
           <div class="cp-card cp-metric-card">
             <span class="cp-metric-label">剩余共享额度</span>
-            <strong class="cp-metric-value">{{ formatBytesDecimal(pool.remaining_bytes) }}</strong>
+            <strong class="cp-metric-value cp-num">
+              {{ pool.total_allowance_bytes > 0 ? formatBytesBinary(pool.remaining_bytes) : '—' }}
+            </strong>
             <span class="cp-metric-meta">{{ pool.calculation_basis || '按并发槽位与账期累计' }}</span>
           </div>
           <div class="cp-card cp-metric-card">
             <span class="cp-metric-label">账本完整度</span>
             <strong class="cp-metric-value">{{ COMPLETENESS_META[pool.completeness].label }}</strong>
-            <span class="cp-metric-meta">待核验：{{ formatBytesDecimal(pool.pending_verification_bytes ?? 0) }}</span>
+            <span class="cp-metric-meta cp-num">
+              待核验：{{ formatBytesBinary(pool.pending_verification_bytes ?? 0) }}
+            </span>
+          </div>
+        </div>
+
+        <div v-if="poolQuotaPct" class="cp-card" style="padding: 14px 20px">
+          <div class="cp-row-actions" style="justify-content: space-between; margin-bottom: 8px">
+            <span class="cp-metric-label">共享流量池并发槽位使用进度</span>
+            <strong class="cp-num">{{ poolQuotaPct.percentText }}</strong>
+          </div>
+          <div class="cp-progress-track">
+            <div
+              class="cp-progress-fill"
+              :class="{ warn: poolQuotaPct.barWidth >= 85, danger: poolQuotaPct.barWidth >= 95 }"
+              :style="{ width: `${poolQuotaPct.barWidth}%` }"
+            />
           </div>
         </div>
 
@@ -301,88 +403,100 @@ onMounted(() => {
             </span>
           </div>
 
-          <div v-if="memberInstances.length === 0" class="cp-empty-state">
-            当前账号与区域下暂无活跃成员实例（历史删除实例的用量仍保留在下方账本中）。
-          </div>
+          <EmptyState
+            v-if="memberInstances.length === 0"
+            title="暂无活跃成员实例"
+            description="当前账号与区域下暂无活跃成员实例（历史删除实例的用量仍保留在下方账本中）。"
+            icon="instances"
+            style="margin-top: 12px"
+          />
           <template v-else>
-            <div class="cp-table-wrap" style="margin-top: 12px">
-              <table class="cp-table">
-                <thead>
-                  <tr>
-                    <th>实例别名 / 代次</th>
-                    <th>套餐 / 状态</th>
-                    <th>单机已用 / 配额</th>
-                    <th>保护锁 & 池自动销毁授权</th>
-                    <th>操作</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="inst in memberInstances" :key="inst.id" :data-testid="`pool-member-row-${inst.id}`">
-                    <td>
-                      <strong>{{ inst.alias }}</strong>
-                      <div class="cp-field-help">
-                        <code>{{ inst.cloud_name }}</code> · gen={{ inst.generation }}
-                      </div>
-                    </td>
-                    <td>
-                      <code>{{ inst.bundle_id }}</code>
-                      <div class="cp-field-help">{{ inst.state }}</div>
-                    </td>
-                    <td>
-                      {{ formatBytesDecimal(inst.traffic_used_bytes) }} / {{ formatBytesDecimal(inst.traffic_quota_bytes) }}
-                    </td>
-                    <td>
-                      <div class="cp-row-actions">
-                        <span :class="inst.protection_locked ? 'cp-badge cp-badge-success' : 'cp-badge cp-badge-warning'">
-                          {{ inst.protection_locked ? '🛡 销毁保护已开启' : '⚠ 销毁保护已解除' }}
-                        </span>
-                        <span
-                          :class="isInstanceGranted(inst) ? 'cp-badge cp-badge-danger' : 'cp-badge'"
-                          :data-testid="`grant-status-${inst.id}`"
-                        >
-                          {{ isInstanceGranted(inst) ? '已授权共享池自动销毁' : '未授权（默认关闭）' }}
-                        </span>
-                      </div>
-                    </td>
-                    <td>
-                      <div class="cp-row-actions">
-                        <DisabledActionHint
-                          :id="`grant-pool-${inst.id}`"
-                          :disabled="!isAdmin || mutatingGrant"
-                          reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                        >
-                          <template #default="{ describedBy, title, disabled }">
-                            <button
-                              v-if="!isInstanceGranted(inst)"
-                              type="button"
-                              class="cp-btn cp-btn-danger cp-btn-sm"
-                              :disabled="disabled"
-                              :aria-describedby="describedBy"
-                              :title="title"
-                              :data-testid="`grant-autodestroy-btn-${inst.id}`"
-                              @click="openGrantModal(inst, true)"
-                            >
-                              授权自动销毁
-                            </button>
-                            <button
-                              v-else
-                              type="button"
-                              class="cp-btn cp-btn-sm"
-                              :disabled="disabled"
-                              :aria-describedby="describedBy"
-                              :title="title"
-                              :data-testid="`revoke-autodestroy-btn-${inst.id}`"
-                              @click="openGrantModal(inst, false)"
-                            >
-                              撤销授权
-                            </button>
-                          </template>
-                        </DisabledActionHint>
-                      </div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+            <div class="cp-table-card" style="margin-top: 12px">
+              <div class="cp-table-wrap">
+                <table class="cp-table">
+                  <thead>
+                    <tr>
+                      <th>实例别名 / 代次</th>
+                      <th>套餐 / 状态</th>
+                      <th>单机已用 / 配额</th>
+                      <th>保护锁 & 池自动销毁授权</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="inst in memberInstances" :key="inst.id" :data-testid="`pool-member-row-${inst.id}`">
+                      <td>
+                        <strong>{{ inst.alias }}</strong>
+                        <div class="cp-field-help">
+                          <code>{{ inst.cloud_name }}</code> · gen={{ inst.generation }}
+                        </div>
+                      </td>
+                      <td>
+                        <code>{{ inst.bundle_id }}</code>
+                        <div class="cp-field-help">{{ inst.state }}</div>
+                      </td>
+                      <td class="cp-num">
+                        {{ formatBytesBinary(inst.traffic_used_bytes) }} /
+                        {{
+                          inst.traffic_quota_bytes && inst.traffic_quota_bytes > 0
+                            ? formatBytesBinary(inst.traffic_quota_bytes)
+                            : '未知'
+                        }}
+                      </td>
+                      <td>
+                        <div class="cp-row-actions">
+                          <span :class="inst.protection_locked ? 'cp-badge cp-badge-success' : 'cp-badge cp-badge-warning'">
+                            <CpIcon :name="inst.protection_locked ? 'shield' : 'warning'" :size="13" />
+                            <span>{{ inst.protection_locked ? '销毁保护已开启' : '销毁保护已解除' }}</span>
+                          </span>
+                          <span
+                            :class="isInstanceGranted(inst) ? 'cp-badge cp-badge-danger' : 'cp-badge'"
+                            :data-testid="`grant-status-${inst.id}`"
+                          >
+                            {{ isInstanceGranted(inst) ? '已授权共享池自动销毁' : '未授权（默认关闭）' }}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <div class="cp-row-actions">
+                          <DisabledActionHint
+                            :id="`grant-pool-${inst.id}`"
+                            :disabled="!isAdmin || mutatingGrant"
+                            reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                          >
+                            <template #default="{ describedBy, title, disabled }">
+                              <button
+                                v-if="!isInstanceGranted(inst)"
+                                type="button"
+                                class="cp-btn cp-btn-danger cp-btn-sm"
+                                :disabled="disabled"
+                                :aria-describedby="describedBy"
+                                :title="title"
+                                :data-testid="`grant-autodestroy-btn-${inst.id}`"
+                                @click="openGrantModal(inst, true)"
+                              >
+                                授权自动销毁
+                              </button>
+                              <button
+                                v-else
+                                type="button"
+                                class="cp-btn cp-btn-sm"
+                                :disabled="disabled"
+                                :aria-describedby="describedBy"
+                                :title="title"
+                                :data-testid="`revoke-autodestroy-btn-${inst.id}`"
+                                @click="openGrantModal(inst, false)"
+                              >
+                                撤销授权
+                              </button>
+                            </template>
+                          </DisabledActionHint>
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <div class="cp-mobile-cards" style="margin-top: 12px">
@@ -393,9 +507,9 @@ onMounted(() => {
                     {{ isInstanceGranted(inst) ? '已授权自动销毁' : '未授权' }}
                   </span>
                 </div>
-                <div class="cp-mobile-card-row">
+                <div class="cp-mobile-card-row cp-num">
                   <span>套餐 / 用量</span>
-                  <span>{{ inst.bundle_id }} · {{ formatBytesDecimal(inst.traffic_used_bytes) }}</span>
+                  <span>{{ inst.bundle_id }} · {{ formatBytesBinary(inst.traffic_used_bytes) }}</span>
                 </div>
                 <div class="cp-row-actions">
                   <button
@@ -425,35 +539,42 @@ onMounted(() => {
         <!-- Historical Ledger Events -->
         <div class="cp-card" data-testid="pool-ledger-events-card">
           <h2 style="margin: 0 0 12px; font-size: 16px">历史共享池账本事件流（防删机清零）</h2>
-          <div v-if="ledgerEvents.length === 0" class="cp-empty-state">暂无账本变动事件</div>
+          <EmptyState
+            v-if="ledgerEvents.length === 0"
+            title="暂无账本变动事件"
+            description="该账期内尚无实例创建、删机保留或对账记录。"
+            icon="logs"
+          />
           <template v-else>
-            <div class="cp-table-wrap">
-              <table class="cp-table">
-                <thead>
-                  <tr>
-                    <th>发生时间 (UTC)</th>
-                    <th>事件类型</th>
-                    <th>实例 ID</th>
-                    <th>额度变化</th>
-                    <th>已用变化</th>
-                    <th>说明</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="ev in ledgerEvents" :key="ev.id">
-                    <td>{{ formatUtcDateTime(ev.occurred_at) }}</td>
-                    <td>
-                      <span :class="LEDGER_EVENT_META[ev.event_type].badgeClass">
-                        {{ LEDGER_EVENT_META[ev.event_type].label }}
-                      </span>
-                    </td>
-                    <td><code>{{ ev.instance_id || '—' }}</code></td>
-                    <td>{{ formatBytesDecimal(ev.delta_allowance_bytes) }}</td>
-                    <td>{{ formatBytesDecimal(ev.delta_used_bytes) }}</td>
-                    <td>{{ ev.note || '—' }}</td>
-                  </tr>
-                </tbody>
-              </table>
+            <div class="cp-table-card">
+              <div class="cp-table-wrap">
+                <table class="cp-table">
+                  <thead>
+                    <tr>
+                      <th>发生时间 (UTC)</th>
+                      <th>事件类型</th>
+                      <th>实例 ID</th>
+                      <th>额度变化</th>
+                      <th>已用变化</th>
+                      <th>说明</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="ev in ledgerEvents" :key="ev.id">
+                      <td class="cp-num">{{ formatUtcDateTime(ev.occurred_at) }}</td>
+                      <td>
+                        <span :class="LEDGER_EVENT_META[ev.event_type].badgeClass">
+                          {{ LEDGER_EVENT_META[ev.event_type].label }}
+                        </span>
+                      </td>
+                      <td><code>{{ ev.instance_id || '—' }}</code></td>
+                      <td class="cp-num">{{ formatBytesBinary(ev.delta_allowance_bytes) }}</td>
+                      <td class="cp-num">{{ formatBytesBinary(ev.delta_used_bytes) }}</td>
+                      <td>{{ ev.note || '—' }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
 
             <div class="cp-mobile-cards">
@@ -462,11 +583,11 @@ onMounted(() => {
                   <span :class="LEDGER_EVENT_META[ev.event_type].badgeClass">
                     {{ LEDGER_EVENT_META[ev.event_type].label }}
                   </span>
-                  <span>{{ formatUtcDateTime(ev.occurred_at) }}</span>
+                  <span class="cp-num">{{ formatUtcDateTime(ev.occurred_at) }}</span>
                 </div>
-                <div class="cp-mobile-card-row">
+                <div class="cp-mobile-card-row cp-num">
                   <span>额度变化 / 已用变化</span>
-                  <span>{{ formatBytesDecimal(ev.delta_allowance_bytes) }} / {{ formatBytesDecimal(ev.delta_used_bytes) }}</span>
+                  <span>{{ formatBytesBinary(ev.delta_allowance_bytes) }} / {{ formatBytesBinary(ev.delta_used_bytes) }}</span>
                 </div>
                 <div v-if="ev.note" class="cp-field-help">{{ ev.note }}</div>
               </div>

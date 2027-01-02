@@ -93,6 +93,15 @@ describe('IpRotationView & LocksView', () => {
     expect(memWrapper.get('[data-testid="preflight-row-inst_static_2"]').text()).toContain(
       '静态 IP',
     )
+    expect(memWrapper.get('[data-testid="ip-type-badge-inst_static_2"]').text()).toContain(
+      '静态 IPv4',
+    )
+    expect(memWrapper.get('[data-testid="ip-type-badge-inst_ipv6_3"]').text()).toContain(
+      'ipv6-only',
+    )
+    expect(memWrapper.get('[data-testid="preflight-row-inst_ipv6_3"]').text()).toContain(
+      '仅 IPv6',
+    )
     expect(memWrapper.get('[data-testid="preflight-row-inst_ipv6_3"]').text()).toContain(
       '流量熔断锁',
     )
@@ -133,6 +142,11 @@ describe('IpRotationView & LocksView', () => {
     setAuthenticatedUser(MOCK_USERS.readonly)
     const roWrapper = mount(LocksView, { global: { plugins: [router] } })
     await flushPromises()
+    expect(roWrapper.get('[data-testid="lock-types-distinction"]').text()).toContain('维护锁')
+    expect(roWrapper.get('[data-testid="lock-types-distinction"]').text()).toContain('人工停机锁')
+    expect(roWrapper.get('[data-testid="lock-type-badge-lock_1"]').text()).toContain('维护锁')
+    expect(roWrapper.get('[data-testid="lock-type-badge-lock_2"]').text()).toContain('人工停机锁')
+    expect(roWrapper.get('[data-testid="lock-row-lock_1"]').text()).toContain('定时开机')
     expect(roWrapper.get('[data-testid="lock-priority-card"]').text()).toContain('第 1 级')
     expect(roWrapper.get('[data-testid="lock-priority-card"]').text()).toContain('第 5 级')
     expect(
@@ -143,6 +157,16 @@ describe('IpRotationView & LocksView', () => {
       (roWrapper.get('[data-testid="release-lock-lock_1"]').element as HTMLButtonElement).disabled,
     ).toBe(true)
     roWrapper.unmount()
+
+    // Member cannot release admin-created lock_1 (release guard)
+    setAuthenticatedUser(MOCK_USERS.member)
+    const memWrapper = mount(LocksView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(
+      (memWrapper.get('[data-testid="release-lock-lock_1"]').element as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(memWrapper.get('[data-testid="lock-row-lock_1"]').text()).toContain('仅超级管理员或锁创建者可解除')
+    memWrapper.unmount()
 
     // Super admin creates & releases lock
     setAuthenticatedUser(MOCK_USERS.super_admin)

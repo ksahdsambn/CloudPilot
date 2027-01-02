@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import AutomationModal from '../components/AutomationModal.vue'
 import AutomationSubnav from '../components/AutomationSubnav.vue'
 import { automationApi } from '../api'
@@ -289,27 +291,37 @@ function formatTargets(ids: string[]): string {
   return ids.map((id) => instanceById.value.get(id)?.alias || id).join(', ')
 }
 
+function ipModeDescription(inst: ApiSchemas['InstanceSummary']): string {
+  if (inst.is_static_ip) return '静态 IPv4（已绑定固定地址，禁止动态换 IP）'
+  if (inst.ip_address_type === 'ipv6') return '仅 IPv6（ipv6-only，无动态公网 IPv4）'
+  if (inst.ip_address_type === 'dualstack') return '双栈动态 IPv4 + IPv6'
+  return '动态公网 IPv4'
+}
+
 onMounted(() => {
   void loadData()
 })
 </script>
 
 <template>
-  <section class="cp-auto-page" data-testid="ip-rotation-view">
-    <AutomationSubnav />
-
-    <header class="cp-auto-header">
-      <div class="cp-auto-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="自动换 IP 策略" />
-        <h1>自动换 IP 策略与动态 IPv4 预检</h1>
-        <p class="cp-auto-subtitle">
-          配置间隔小时/每日/每周/Cron、维护窗口、顺序轮换、冷却期（默认 600s）与日上限；自动拦截静态 IP、IPv6-only、熔断锁与人工锁实例。
-          {{ isAdmin ? '（管理员可见全量策略）' : '（仅管理本人名下实例）' }}
-        </p>
-      </div>
-      <div class="cp-auto-actions">
-        <button type="button" class="cp-btn" data-testid="refresh-ip-rotation-btn" :disabled="loading" @click="loadData">
-          刷新
+  <section class="cp-page cp-auto-page" data-testid="ip-rotation-view">
+    <PageHeader
+      title="自动换 IP 策略"
+      :count="policies.length"
+      count-label="换 IP 策略总数"
+      :subtitle="`配置周期、维护窗口、冷却期（默认 600s）与日上限；自动拦截静态 IP、IPv6-only 与活跃锁实例。${isAdmin ? '（管理员可见全量策略）' : '（仅管理本人名下实例）'}`"
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn"
+          data-testid="refresh-ip-rotation-btn"
+          :disabled="loading"
+          :aria-busy="loading"
+          @click="loadData"
+        >
+          <CpIcon name="refresh" :size="16" />
+          <span>刷新</span>
         </button>
         <DisabledActionHint
           id="create-ip-rotation-hint"
@@ -326,12 +338,15 @@ onMounted(() => {
               :title="title"
               @click="openCreateModal"
             >
-              + 新建换 IP 策略
+              <CpIcon name="plus" :size="16" />
+              <span>新建换 IP 策略</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
+
+    <AutomationSubnav />
 
     <ErrorBanner :error="localError" allow-retry :retrying="loading" @dismiss="localError = null" @retry="loadData" />
 
@@ -341,7 +356,7 @@ onMounted(() => {
 
     <div class="cp-notice-box cp-notice-warning">
       <strong>轮换中断提示（JOB-03）：</strong>
-      动态换 IP 将依次执行 <code>StopInstance</code> → 等待 <code>stopped</code> → 二次核验全部锁与授权 → <code>StartInstance</code> → 校验新公网 IPv4 并同步 DNS。
+      动态换 IP 将依次执行 <code class="cp-mono">StopInstance</code> → 等待 <code class="cp-mono">stopped</code> → 二次核验全部锁与授权 → <code class="cp-mono">StartInstance</code> → 校验新公网 IPv4 并同步 DNS。
       单次任务至多执行一轮停启；若中途触发熔断或人工锁，将暂停开机并保留实际状态告警。
     </div>
 
@@ -358,201 +373,325 @@ onMounted(() => {
             data-testid="ip-rotation-search"
           />
         </div>
+        <div v-if="searchText.trim() !== ''" style="display: flex; align-items: flex-end">
+          <button type="button" class="cp-btn cp-btn-ghost" @click="searchText = ''">清除筛选</button>
+        </div>
       </div>
     </div>
 
-    <div v-if="loading" class="cp-card" aria-busy="true">
-      <div class="cp-skeleton-line" style="width: 70%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 88%" />
+    <div v-if="loading" class="cp-skeleton-card" aria-busy="true" aria-label="正在加载自动换 IP 策略">
+      <div class="cp-skeleton-line" style="width: 48%" />
+      <div class="cp-skeleton-row" />
+      <div class="cp-skeleton-row" />
     </div>
 
-    <div v-else-if="filteredPolicies.length === 0" class="cp-card cp-empty-state" data-testid="ip-rotation-empty">
-      <p>暂无自动换 IP 策略。</p>
-    </div>
+    <EmptyState
+      v-else-if="filteredPolicies.length === 0"
+      icon="refresh"
+      :title="policies.length === 0 ? '暂无自动换 IP 策略' : '暂无匹配的换 IP 策略'"
+      :description="
+        policies.length === 0
+          ? '创建自动换 IP 策略后，将按冷却期、日上限与维护窗口依次轮换符合条件的动态公网 IPv4。'
+          : '请调整搜索关键词后再试。'
+      "
+      data-testid="ip-rotation-empty"
+    >
+      <template #actions>
+        <button v-if="searchText.trim() !== ''" type="button" class="cp-btn" @click="searchText = ''">清除筛选</button>
+        <button
+          v-else-if="canWrite"
+          type="button"
+          class="cp-btn cp-btn-primary"
+          @click="openCreateModal"
+        >
+          <CpIcon name="plus" :size="16" />
+          <span>新建换 IP 策略</span>
+        </button>
+      </template>
+    </EmptyState>
 
-    <div v-else class="cp-card cp-table-wrap">
-      <table class="cp-table" data-testid="ip-rotation-table">
-        <thead>
-          <tr>
-            <th>策略名称</th>
-            <th>周期与维护窗口</th>
-            <th>冷却 / 日上限 / 顺序</th>
-            <th>目标实例</th>
-            <th>状态</th>
-            <th>操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="item in filteredPolicies" :key="item.id" :data-testid="`ip-rotation-row-${item.id}`">
-            <td>
-              <strong>{{ item.name }}</strong>
-              <div class="cp-field-help"><code>{{ item.id }}</code></div>
-            </td>
-            <td>
-              <span class="cp-badge">{{ IP_ROTATION_MODE_LABELS[item.interval_mode] }}</span>
-              <div class="cp-field-help">
-                <span v-if="item.interval_mode === 'every_n_hours'">每 {{ item.every_n_hours }} 小时</span>
-                <code v-else-if="item.cron_expr">{{ item.cron_expr }}</code>
-                <span v-if="item.timezone"> · {{ item.timezone }}</span>
-              </div>
-              <div v-if="item.maintenance_window" class="cp-field-help">维护窗口：{{ item.maintenance_window }}</div>
-            </td>
-            <td>
-              <div>冷却 {{ item.cooldown_seconds }} 秒 · 日上限 {{ item.daily_limit }} 次</div>
-              <div class="cp-field-help">{{ item.sequential_batch ? '批量依次轮换' : '并行轮换' }}</div>
-            </td>
-            <td>{{ formatTargets(item.instance_ids) }}</td>
-            <td>
-              <span class="cp-badge" :class="item.enabled ? 'cp-badge-success' : 'cp-badge-warning'">
-                {{ item.enabled ? '已启用' : '已暂停' }}
-              </span>
-            </td>
-            <td>
-              <div class="cp-row-actions">
-                <DisabledActionHint
-                  :id="`toggle-ipr-${item.id}`"
-                  :disabled="!canWrite"
-                  reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                >
-                  <template #default="{ describedBy, title, disabled }">
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm"
-                      :data-testid="`toggle-ip-rotation-${item.id}`"
-                      :disabled="disabled"
-                      :aria-describedby="describedBy"
-                      :title="title"
-                      @click="toggleEnabled(item)"
+    <template v-else>
+      <div class="cp-table-card">
+        <div class="cp-table-wrap">
+          <table class="cp-table" data-testid="ip-rotation-table">
+            <thead>
+              <tr>
+                <th>策略名称</th>
+                <th>周期与维护窗口</th>
+                <th>冷却 / 日上限 / 顺序</th>
+                <th>目标实例</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in filteredPolicies" :key="item.id" :data-testid="`ip-rotation-row-${item.id}`">
+                <td>
+                  <strong>{{ item.name }}</strong>
+                  <div class="cp-field-help"><code class="cp-mono">{{ item.id }}</code></div>
+                </td>
+                <td>
+                  <span class="cp-badge">{{ IP_ROTATION_MODE_LABELS[item.interval_mode] }}</span>
+                  <div class="cp-field-help">
+                    <span v-if="item.interval_mode === 'every_n_hours'" class="cp-num">每 {{ item.every_n_hours }} 小时</span>
+                    <code v-else-if="item.cron_expr" class="cp-mono">{{ item.cron_expr }}</code>
+                    <span v-if="item.timezone"> · {{ item.timezone }}</span>
+                  </div>
+                  <div v-if="item.maintenance_window" class="cp-field-help">维护窗口：{{ item.maintenance_window }}</div>
+                </td>
+                <td>
+                  <div class="cp-num">冷却 {{ item.cooldown_seconds }} 秒 · 日上限 {{ item.daily_limit }} 次</div>
+                  <div class="cp-field-help">{{ item.sequential_batch ? '批量依次轮换' : '并行轮换' }}</div>
+                </td>
+                <td>{{ formatTargets(item.instance_ids) }}</td>
+                <td>
+                  <span class="cp-badge" :class="item.enabled ? 'cp-badge-success' : 'cp-badge-warning'">
+                    <span class="cp-status-dot" :class="item.enabled ? 'cp-status-dot--success' : 'cp-status-dot--warning'" aria-hidden="true" />
+                    {{ item.enabled ? '已启用' : '已暂停' }}
+                  </span>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <DisabledActionHint
+                      :id="`toggle-ipr-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
                     >
-                      {{ item.enabled ? '暂停' : '恢复' }}
-                    </button>
-                  </template>
-                </DisabledActionHint>
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`toggle-ip-rotation-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="toggleEnabled(item)"
+                        >
+                          {{ item.enabled ? '暂停' : '恢复' }}
+                        </button>
+                      </template>
+                    </DisabledActionHint>
 
-                <DisabledActionHint
-                  :id="`edit-ipr-${item.id}`"
-                  :disabled="!canWrite"
-                  reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                >
-                  <template #default="{ describedBy, title, disabled }">
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm"
-                      :data-testid="`edit-ip-rotation-${item.id}`"
-                      :disabled="disabled"
-                      :aria-describedby="describedBy"
-                      :title="title"
-                      @click="openEditModal(item)"
+                    <DisabledActionHint
+                      :id="`edit-ipr-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
                     >
-                      编辑
-                    </button>
-                  </template>
-                </DisabledActionHint>
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`edit-ip-rotation-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="openEditModal(item)"
+                        >
+                          编辑
+                        </button>
+                      </template>
+                    </DisabledActionHint>
 
-                <DisabledActionHint
-                  :id="`del-ipr-${item.id}`"
-                  :disabled="!canWrite"
-                  reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                >
-                  <template #default="{ describedBy, title, disabled }">
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-danger"
-                      :data-testid="`delete-ip-rotation-${item.id}`"
-                      :disabled="disabled"
-                      :aria-describedby="describedBy"
-                      :title="title"
-                      @click="openDeleteModal(item)"
+                    <DisabledActionHint
+                      :id="`del-ipr-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
                     >
-                      删除
-                    </button>
-                  </template>
-                </DisabledActionHint>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-danger"
+                          :data-testid="`delete-ip-rotation-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="openDeleteModal(item)"
+                        >
+                          删除
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="cp-mobile-cards" data-testid="ip-rotation-mobile-cards">
+        <article v-for="item in filteredPolicies" :key="item.id" class="cp-mobile-card">
+          <div class="cp-mobile-card-row">
+            <strong>{{ item.name }}</strong>
+            <span class="cp-badge" :class="item.enabled ? 'cp-badge-success' : 'cp-badge-warning'">
+              {{ item.enabled ? '已启用' : '已暂停' }}
+            </span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span class="cp-text-muted">轮换模式</span>
+            <span>{{ IP_ROTATION_MODE_LABELS[item.interval_mode] }}</span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span class="cp-text-muted">冷却 / 日上限</span>
+            <span class="cp-num">{{ item.cooldown_seconds }}s / {{ item.daily_limit }} 次</span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span class="cp-text-muted">目标实例</span>
+            <span>{{ formatTargets(item.instance_ids) }}</span>
+          </div>
+          <div class="cp-row-actions">
+            <button type="button" class="cp-btn cp-btn-sm" :disabled="!canWrite" @click="toggleEnabled(item)">
+              {{ item.enabled ? '暂停' : '恢复' }}
+            </button>
+            <button type="button" class="cp-btn cp-btn-sm" :disabled="!canWrite" @click="openEditModal(item)">
+              编辑
+            </button>
+            <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="!canWrite" @click="openDeleteModal(item)">
+              删除
+            </button>
+          </div>
+        </article>
+      </div>
+    </template>
 
     <!-- Instance Dynamic IPv4 Preflight Matrix -->
     <div class="cp-card" data-testid="ip-rotation-preflight-card">
-      <h2 style="margin: 0 0 8px; font-size: 16px">实例换 IP 预检与单机手动触发</h2>
-      <p class="cp-field-help" style="margin-bottom: 12px">
-        自动拦截静态 IP、IPv6-only、流量熔断锁与人工停机/维护锁实例；禁止场景零停机。
-      </p>
-
-      <div v-if="preflightList.length === 0" class="cp-empty-state">暂无可预检实例。</div>
-      <div v-else class="cp-table-wrap">
-        <table class="cp-table" data-testid="ip-rotation-preflight-table">
-          <thead>
-            <tr>
-              <th>实例</th>
-              <th>公网地址 / 类型</th>
-              <th>活跃锁</th>
-              <th>预检结论</th>
-              <th>单机手动换 IP</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="{ instance, preflight } in preflightList" :key="instance.id" :data-testid="`preflight-row-${instance.id}`">
-              <td>
-                <strong>{{ instance.alias }}</strong>
-                <div class="cp-field-help">{{ instance.id }} · {{ instance.state }}</div>
-              </td>
-              <td>
-                <div>{{ instance.public_ipv4 || '无公网 IPv4' }}</div>
-                <div class="cp-field-help">
-                  {{ instance.is_static_ip ? '静态 IPv4' : instance.ip_address_type }}
-                </div>
-              </td>
-              <td>
-                <span v-if="instance.active_lock_types.length === 0" class="cp-field-help">无锁定</span>
-                <span v-else class="cp-badge cp-badge-warning">{{ instance.active_lock_types.join(', ') }}</span>
-              </td>
-              <td>
-                <span v-if="preflight.eligible" class="cp-badge cp-badge-success">✓ 可动态换 IP</span>
-                <div v-else>
-                  <span class="cp-badge cp-badge-danger">⊘ 已拦截</span>
-                  <ul class="cp-runs-list">
-                    <li v-for="r in preflight.reasons" :key="r">{{ r }}</li>
-                  </ul>
-                </div>
-              </td>
-              <td>
-                <DisabledActionHint
-                  :id="`rotate-now-${instance.id}`"
-                  :disabled="!canWrite || !preflight.eligible"
-                  :reason-code="
-                    !canWrite
-                      ? 'READONLY_OR_INSUFFICIENT_SCOPE'
-                      : instance.is_static_ip || instance.ip_address_type === 'ipv6'
-                        ? 'STATIC_IP_OR_IPV6_ONLY'
-                        : instance.active_lock_types.includes('breaker')
-                          ? 'TRAFFIC_BREAKER_LOCKED'
-                          : undefined
-                  "
-                  :reason="canWrite && !preflight.eligible ? preflight.reasons.join('；') : undefined"
-                >
-                  <template #default="{ describedBy, title, disabled }">
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-warning"
-                      :data-testid="`rotate-now-${instance.id}`"
-                      :disabled="disabled"
-                      :aria-describedby="describedBy"
-                      :title="title"
-                      @click="rotateNow(instance)"
-                    >
-                      立即换 IP
-                    </button>
-                  </template>
-                </DisabledActionHint>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="cp-section-header" style="margin-bottom: 10px">
+        <div>
+          <h2 style="margin: 0; font-size: 18px; font-weight: 700">实例换 IP 预检与单机手动触发</h2>
+          <p class="cp-field-help" style="margin-top: 4px">
+            自动识别并明确禁止静态 IPv4（<code class="cp-mono">static_ip</code>）、仅 IPv6（<code class="cp-mono">ipv6</code>-only）、流量熔断锁与人工停机/维护锁实例；禁止场景零停机。
+          </p>
+        </div>
+        <RouterLink to="/static-ips" class="cp-btn cp-btn-sm">
+          <span>静态 IPv4 管理</span>
+          <CpIcon name="arrow-up-right" :size="14" />
+        </RouterLink>
       </div>
+
+      <EmptyState
+        v-if="preflightList.length === 0"
+        icon="instances"
+        title="暂无可预检实例"
+        description="当前作用域内尚无纳管的云实例。"
+      />
+
+      <template v-else>
+        <div class="cp-table-wrap">
+          <table class="cp-table" data-testid="ip-rotation-preflight-table">
+            <thead>
+              <tr>
+                <th>实例</th>
+                <th>公网地址 / IP 类型</th>
+                <th>活跃锁</th>
+                <th>预检结论与禁止原因</th>
+                <th>单机手动换 IP</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="{ instance, preflight } in preflightList" :key="instance.id" :data-testid="`preflight-row-${instance.id}`">
+                <td>
+                  <strong>{{ instance.alias }}</strong>
+                  <div class="cp-field-help"><code class="cp-mono">{{ instance.id }}</code> · {{ instance.state }}</div>
+                </td>
+                <td>
+                  <div class="cp-num">{{ instance.public_ipv4 || '无公网 IPv4' }}</div>
+                  <div class="cp-field-help">
+                    <span
+                      v-if="instance.is_static_ip"
+                      class="cp-badge cp-badge-warning"
+                      :data-testid="`ip-type-badge-${instance.id}`"
+                    >
+                      静态 IPv4
+                    </span>
+                    <span
+                      v-else-if="instance.ip_address_type === 'ipv6'"
+                      class="cp-badge cp-badge-warning"
+                      :data-testid="`ip-type-badge-${instance.id}`"
+                    >
+                      仅 IPv6 (ipv6-only)
+                    </span>
+                    <span v-else class="cp-badge cp-badge-primary" :data-testid="`ip-type-badge-${instance.id}`">
+                      {{ instance.ip_address_type }}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <span v-if="instance.active_lock_types.length === 0" class="cp-field-help">无锁定</span>
+                  <span v-else class="cp-badge cp-badge-warning">{{ instance.active_lock_types.join(', ') }}</span>
+                </td>
+                <td>
+                  <span v-if="preflight.eligible" class="cp-badge cp-badge-success">✓ 可动态换 IP</span>
+                  <div v-else>
+                    <span class="cp-badge cp-badge-danger">⊘ 不支持动态换 IP</span>
+                    <ul class="cp-runs-list">
+                      <li v-for="r in preflight.reasons" :key="r">{{ r }}</li>
+                    </ul>
+                  </div>
+                </td>
+                <td>
+                  <DisabledActionHint
+                    :id="`rotate-now-${instance.id}`"
+                    :disabled="!canWrite || !preflight.eligible"
+                    :reason-code="
+                      !canWrite
+                        ? 'READONLY_OR_INSUFFICIENT_SCOPE'
+                        : instance.is_static_ip || instance.ip_address_type === 'ipv6'
+                          ? 'STATIC_IP_OR_IPV6_ONLY'
+                          : instance.active_lock_types.includes('breaker')
+                            ? 'TRAFFIC_BREAKER_LOCKED'
+                            : undefined
+                    "
+                    :reason="canWrite && !preflight.eligible ? preflight.reasons.join('；') : undefined"
+                  >
+                    <template #default="{ describedBy, title, disabled }">
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm cp-btn-warning"
+                        :data-testid="`rotate-now-${instance.id}`"
+                        :disabled="disabled"
+                        :aria-describedby="describedBy"
+                        :title="title"
+                        @click="rotateNow(instance)"
+                      >
+                        立即换 IP
+                      </button>
+                    </template>
+                  </DisabledActionHint>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="cp-mobile-cards" data-testid="ip-rotation-preflight-mobile-cards">
+          <article v-for="{ instance, preflight } in preflightList" :key="instance.id" class="cp-mobile-card">
+            <div class="cp-mobile-card-row">
+              <strong>{{ instance.alias }}</strong>
+              <span class="cp-badge" :class="preflight.eligible ? 'cp-badge-success' : 'cp-badge-danger'">
+                {{ preflight.eligible ? '可换 IP' : '已拦截' }}
+              </span>
+            </div>
+            <div class="cp-mobile-card-row">
+              <span class="cp-text-muted">地址类型</span>
+              <span>{{ ipModeDescription(instance) }}</span>
+            </div>
+            <div v-if="!preflight.eligible" class="cp-field-help" style="color: var(--cp-danger)">
+              {{ preflight.reasons.join('；') }}
+            </div>
+            <div class="cp-row-actions">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm cp-btn-warning"
+                :disabled="!canWrite || !preflight.eligible"
+                @click="rotateNow(instance)"
+              >
+                立即换 IP
+              </button>
+            </div>
+          </article>
+        </div>
+      </template>
     </div>
 
     <AutomationModal

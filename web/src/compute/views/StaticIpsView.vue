@@ -1,14 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import ComputeModal from '../components/ComputeModal.vue'
+import { getInstanceRegionLabel } from '../components/instanceCard'
 import { acquireComputeConfirmationToken, computeApi } from '../api'
-import { COMMON_LIGHTSAIL_REGIONS, formatUtcDateTime } from '../helpers'
+import { COMMON_LIGHTSAIL_REGIONS, copyToClipboard, formatUtcDateTime } from '../helpers'
 import '../compute.css'
 
 const auth = useAuthStore()
@@ -58,6 +61,8 @@ const dangerOpen = ref(false)
 const dangerAction = ref<'detach' | 'release'>('detach')
 const dangerTarget = ref<ApiSchemas['StaticIpItem'] | null>(null)
 const dangerBusy = ref(false)
+
+const currentPageNumber = computed(() => cursorHistory.value.length + 1)
 
 const idleIps = computed(() =>
   staticIps.value.filter((ip) => !ip.is_attached || ip.idle_cost_warning),
@@ -118,16 +123,16 @@ async function handleAllocate() {
   allocBusy.value = true
   localError.value = null
   try {
+    const reqName = allocForm.name.trim()
     const allocRes = await computeApi.allocateStaticIp({
       account_id: allocForm.account_id,
       region: allocForm.region,
-      name: allocForm.name.trim(),
+      name: reqName,
       attach_instance_id: allocForm.attach_instance_id || null,
     })
     allocOpen.value = false
     allocForm.name = ''
     allocForm.attach_instance_id = ''
-    const reqName = allocForm.name.trim()
     notice.value = `已提交静态 IPv4「${reqName}」申请任务（Job: ${allocRes.job_id || allocRes.status_url}）。`
     await loadAll(currentCursor.value, true)
   } catch (err) {
@@ -237,19 +242,24 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="cp-compute-page" data-testid="static-ips-view">
-    <header class="cp-compute-header">
-      <div class="cp-compute-title-group">
-        <h1>静态 IPv4 管理</h1>
-        <p class="cp-compute-subtitle">
-          申请、绑定、解绑、同区域授权实例间迁移及释放静态 IPv4 地址；未绑定静态 IP 将产生云端闲置费用。
-        </p>
-      </div>
-      <div class="cp-compute-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="静态 IP" />
-        <button type="button" class="cp-btn cp-btn-sm" :disabled="refreshing" @click="loadAll(currentCursor, true)">
-          {{ refreshing ? '刷新中…' : '↻ 刷新' }}
+  <div class="cp-page cp-compute-page" data-testid="static-ips-view">
+    <PageHeader
+      title="静态 IPv4 管理"
+      :count="pagination.total_count ?? staticIps.length"
+      subtitle="申请、绑定、解绑、同区域授权实例间迁移及释放静态 IPv4 地址；未绑定静态 IP 将产生云端闲置费用。"
+      show-bell-link
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn cp-btn-icon"
+          :disabled="refreshing"
+          aria-label="刷新静态 IP"
+          @click="loadAll(currentCursor, true)"
+        >
+          <CpIcon name="refresh" :size="18" />
         </button>
+
         <DisabledActionHint
           id="static-ip-alloc-hint"
           :disabled="!canWrite"
@@ -258,18 +268,19 @@ onMounted(() => {
           <template #default="{ describedBy, disabled }">
             <button
               type="button"
-              class="cp-btn cp-btn-primary"
+              class="cp-btn cp-btn-primary cp-btn-hero"
               :disabled="disabled"
               :aria-describedby="describedBy"
               data-testid="allocate-static-ip-btn"
               @click="allocOpen = true"
             >
-              ＋ 申请静态 IPv4
+              <CpIcon name="plus" :size="18" />
+              <span>申请静态 IPv4</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" :allow-retry="Boolean(localError?.retryable)" @retry="loadAll(currentCursor, true)" @dismiss="localError = null" />
 
@@ -286,19 +297,35 @@ onMounted(() => {
       <strong>闲置静态 IP 费用提醒：</strong> 当前有 <strong>{{ idleIps.length }}</strong> 个静态 IPv4 未绑定到运行中实例，AWS Lightsail 对未绑定的静态 IP 按小时收取闲置费用，建议绑定或释放。
     </div>
 
-    <section class="cp-card" aria-label="静态 IPv4 列表">
-      <div v-if="loading" class="cp-loading-box" role="status">正在加载静态 IPv4…</div>
-      <div v-else-if="staticIps.length === 0" class="cp-empty-state" data-testid="static-ips-empty">
-        暂无静态 IPv4 记录。
+    <div v-if="loading" class="cp-table-card" style="padding: 20px;" role="status" aria-label="正在加载静态 IP">
+      <div class="cp-form-stack">
+        <div v-for="n in 4" :key="n" class="cp-skeleton-row" />
       </div>
-      <template v-else>
+    </div>
+
+    <EmptyState
+      v-else-if="staticIps.length === 0"
+      icon="globe"
+      title="暂无静态 IPv4 记录"
+      description="绑定静态 IPv4 后，实例重启不会变更公网 IP（注意：绑定静态 IP 后不支持动态换 IP）。"
+      data-testid="static-ips-empty"
+    >
+      <template #actions>
+        <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="allocOpen = true">
+          ＋ 申请静态 IPv4
+        </button>
+      </template>
+    </EmptyState>
+
+    <template v-else>
+      <section class="cp-table-card" aria-label="静态 IPv4 列表">
         <div class="cp-table-wrap">
           <table class="cp-table" data-testid="static-ips-table">
             <thead>
               <tr>
                 <th>名称 / IPv4 地址</th>
                 <th>区域</th>
-                <th>绑定状态与费用提示</th>
+                <th>绑定实例与闲置状态</th>
                 <th>创建时间</th>
                 <th>操作</th>
               </tr>
@@ -307,9 +334,22 @@ onMounted(() => {
               <tr v-for="ip in staticIps" :key="ip.id" :data-testid="`static-ip-row-${ip.id}`">
                 <td>
                   <strong>{{ ip.name }}</strong>
-                  <div><code>{{ ip.ip_address }}</code></div>
+                  <div class="cp-row-actions cp-num" style="margin-top: 2px;">
+                    <code>{{ ip.ip_address }}</code>
+                    <button
+                      type="button"
+                      class="cp-btn cp-btn-sm cp-btn-ghost"
+                      aria-label="复制静态 IP"
+                      @click="copyToClipboard(ip.ip_address, '静态 IP')"
+                    >
+                      <CpIcon name="copy" :size="14" />
+                    </button>
+                  </div>
                 </td>
-                <td>{{ ip.region }}</td>
+                <td>
+                  <div>{{ getInstanceRegionLabel(ip.region) }}</div>
+                  <div class="cp-field-help cp-mono">{{ ip.region }}</div>
+                </td>
                 <td>
                   <div class="cp-chip-list">
                     <span :class="ip.is_attached ? 'cp-badge cp-badge-success' : 'cp-badge cp-badge-warning'">
@@ -319,9 +359,14 @@ onMounted(() => {
                       闲置费用警告
                     </span>
                   </div>
-                  <div class="cp-field-help">{{ instanceLabel(ip.attached_instance_id) }}</div>
+                  <div class="cp-field-help" style="margin-top: 4px;">
+                    <RouterLink v-if="ip.attached_instance_id" :to="`/instances/${ip.attached_instance_id}`">
+                      {{ instanceLabel(ip.attached_instance_id) }}
+                    </RouterLink>
+                    <span v-else>{{ instanceLabel(ip.attached_instance_id) }}</span>
+                  </div>
                 </td>
-                <td>{{ formatUtcDateTime(ip.created_at) }}</td>
+                <td class="cp-num">{{ formatUtcDateTime(ip.created_at) }}</td>
                 <td>
                   <div class="cp-row-actions">
                     <button
@@ -371,15 +416,15 @@ onMounted(() => {
           </table>
         </div>
 
-        <div class="cp-mobile-cards">
+        <div class="cp-mobile-cards" style="padding: 12px;">
           <article v-for="ip in staticIps" :key="ip.id" class="cp-mobile-card">
             <div class="cp-mobile-card-row">
-              <strong>{{ ip.name }} (<code>{{ ip.ip_address }}</code>)</strong>
+              <strong>{{ ip.name }} (<code class="cp-num">{{ ip.ip_address }}</code>)</strong>
               <span :class="ip.is_attached ? 'cp-badge cp-badge-success' : 'cp-badge cp-badge-warning'">
                 {{ ip.is_attached ? '已绑定' : '闲置计费' }}
               </span>
             </div>
-            <div class="cp-field-help">{{ ip.region }} · {{ instanceLabel(ip.attached_instance_id) }}</div>
+            <div class="cp-field-help">{{ getInstanceRegionLabel(ip.region) }} · {{ instanceLabel(ip.attached_instance_id) }}</div>
             <div class="cp-row-actions">
               <button v-if="!ip.is_attached" type="button" class="cp-btn cp-btn-sm cp-btn-primary" :disabled="isReadonly" @click="openTargetModal(ip, 'attach')">绑定</button>
               <button v-if="ip.is_attached" type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly" @click="openTargetModal(ip, 'migrate')">迁移</button>
@@ -388,16 +433,21 @@ onMounted(() => {
             </div>
           </article>
         </div>
+      </section>
 
-        <div class="cp-pagination-bar">
-          <span class="cp-field-help">当前 {{ staticIps.length }} 个静态 IP</span>
-          <div class="cp-row-actions">
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="cursorHistory.length === 0" @click="goPrevPage">上一页</button>
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="!pagination.has_more" @click="goNextPage">下一页</button>
-          </div>
+      <footer class="cp-pagination">
+        <span class="cp-field-help cp-num">当前 {{ staticIps.length }} 个静态 IP</span>
+        <div class="cp-pagination-pages">
+          <button type="button" class="cp-pagination-btn" :disabled="cursorHistory.length === 0" aria-label="上一页" @click="goPrevPage">
+            <CpIcon name="chevron-left" :size="16" />
+          </button>
+          <span class="cp-pagination-btn is-active" aria-current="page">{{ currentPageNumber }}</span>
+          <button type="button" class="cp-pagination-btn" :disabled="!pagination.has_more" aria-label="下一页" @click="goNextPage">
+            <CpIcon name="chevron-right" :size="16" />
+          </button>
         </div>
-      </template>
-    </section>
+      </footer>
+    </template>
 
     <!-- Allocate Modal -->
     <ComputeModal :open="allocOpen" title="申请静态 IPv4" @close="allocOpen = false">
@@ -440,7 +490,7 @@ onMounted(() => {
     >
       <form class="cp-form-stack" @submit.prevent="handleTargetSubmit">
         <div class="cp-notice-box cp-notice-primary">
-          静态 IP：<strong>{{ targetStaticIp?.ip_address }}</strong>（区域：{{ targetStaticIp?.region }}）
+          静态 IP：<strong class="cp-num">{{ targetStaticIp?.ip_address }}</strong>（区域：{{ targetStaticIp?.region }}）
         </div>
         <div class="cp-field-group">
           <label for="target-inst-select">选择同区域目标实例</label>
@@ -482,4 +532,3 @@ onMounted(() => {
     />
   </div>
 </template>
-

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import CpIcon from '@/components/CpIcon.vue'
 
 export type StandardDisabledReasonCode =
   | 'TRAFFIC_BREAKER_LOCKED'
@@ -76,7 +77,7 @@ const describedBy = computed(() =>
       role="note"
       data-testid="disabled-action-reason"
     >
-      <span aria-hidden="true">ⓘ</span>
+      <CpIcon name="info" :size="14" class="cp-disabled-icon" />
       <span>{{ resolvedReason }}</span>
       <RouterLink
         v-if="resolvedActionLabel && resolvedActionTo"
@@ -95,32 +96,50 @@ const describedBy = computed(() =>
   display: inline-flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  gap: 6px;
 }
+
 .cp-disabled-reason {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
-  padding: 3px 8px;
-  border-radius: 4px;
-  background: var(--cp-warning-bg);
-  border: 1px solid var(--cp-warning-border);
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 10px;
+  background: var(--cp-warning-bg, #FFF5DE);
+  border: 1px solid rgba(139, 75, 0, 0.25);
   font-size: 12px;
-  line-height: 1.4;
-  color: var(--cp-warning);
+  line-height: 1.45;
+  color: var(--cp-warning, #8B4B00);
 }
+
+.cp-disabled-icon {
+  flex-shrink: 0;
+}
+
 .cp-disabled-link {
-  margin-left: 4px;
-  color: var(--cp-primary);
+  margin-left: 2px;
+  color: var(--cp-primary, #005747);
   font-weight: 600;
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
+
+@media (max-width: 1023px) {
+  .cp-disabled-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    min-width: 40px;
+  }
+}
+
 @media (max-width: 767px) {
   .cp-disabled-link {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
+    min-width: 44px;
   }
 }
 </style>

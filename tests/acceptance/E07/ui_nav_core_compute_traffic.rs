@@ -164,21 +164,43 @@ async fn ui_nav_core_compute_traffic() -> anyhow::Result<()> {
         )
         .await?;
 
-    // 3. Compute pages: instances, detail (all tabs), create, templates, ssh-keys, firewalls, static-ips, snapshots, disks
+    // 3. Compute pages: instances, detail (connect drawer + all 6 tabs), create, templates, ssh-keys, firewalls, static-ips, snapshots, disks
     browser
         .navigate(&format!("{}/instances/{inst_run_id}", env.base_url))
         .await?;
     browser
         .wait_for_selector("[data-testid=\"instance-detail-view\"]")
         .await?;
-    for tab in [
-        "tab-console",
-        "tab-firewall",
-        "tab-storage",
-        "tab-traffic-dns",
-        "tab-overview",
+    browser
+        .click("[data-testid=\"detail-connect-btn\"]")
+        .await?;
+    browser
+        .wait_for_selector(
+            "[data-testid=\"instance-connect-drawer\"] [data-testid=\"panel-console\"]",
+        )
+        .await?;
+    browser
+        .click("[data-testid=\"close-connect-drawer-btn\"]")
+        .await?;
+    browser
+        .wait_for(
+            "!document.querySelector('[data-testid=\"instance-connect-drawer\"]')",
+            5000,
+            "connect drawer closed",
+        )
+        .await?;
+    for (tab, panel) in [
+        ("tab-monitor", "panel-monitor"),
+        ("tab-firewall", "panel-firewall"),
+        ("tab-storage", "panel-storage"),
+        ("tab-automation", "panel-automation"),
+        ("tab-logs", "panel-logs"),
+        ("tab-overview", "panel-overview"),
     ] {
         browser.click(&format!("[data-testid=\"{tab}\"]")).await?;
+        browser
+            .wait_for_selector(&format!("[data-testid=\"{panel}\"]"))
+            .await?;
     }
     for sub_route in [
         "/instances/create",
@@ -212,7 +234,14 @@ async fn ui_nav_core_compute_traffic() -> anyhow::Result<()> {
         .wait_for_selector("[data-testid=\"admin-pools-summary-card\"]")
         .await?;
     browser
-        .wait_for_selector("[data-testid=\"traffic-echarts-container\"]")
+        .wait_for_selector("[data-testid=\"traffic-trend-chart-wrap\"]")
+        .await?;
+    browser
+        .wait_for(
+            "Boolean(document.querySelector('[data-testid=\"traffic-trend-chart-wrap\"] .cp-traffic-chart-canvas, [data-testid=\"traffic-chart-empty\"]'))",
+            10000,
+            "traffic trend chart rendered",
+        )
         .await?;
     for tr_route in [
         "/traffic/pools",
@@ -244,7 +273,9 @@ async fn ui_nav_core_compute_traffic() -> anyhow::Result<()> {
         .navigate(&format!("{}/instances", env.base_url))
         .await?;
     browser
-        .wait_for_selector(&format!("[data-testid=\"instance-row-{inst_run_id}\"]"))
+        .wait_for_selector(&format!(
+            "[data-testid=\"instance-card\"][data-instance-id=\"{inst_run_id}\"], [data-testid=\"instance-row-{inst_run_id}\"]"
+        ))
         .await?;
     browser
         .navigate(&format!("{}/traffic", env.base_url))

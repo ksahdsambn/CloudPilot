@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
-import { announceStatus, useAuthStore } from '@/shell/authStore'
+import CpIcon from '@/components/CpIcon.vue'
+import { announceStatus, markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import IntegrationsModal from '../components/IntegrationsModal.vue'
 import NotificationsNavTabs from '../components/NotificationsNavTabs.vue'
 import { integrationsApi } from '../api'
@@ -21,9 +23,10 @@ const auth = useAuthStore()
 const canWrite = computed(() => !auth.isReadonly.value)
 
 const loading = ref(true)
-const updatedAt = ref<string | null>(null)
+const refreshing = ref(false)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
+let loadSeq = 0
 
 const rules = ref<ApiSchemas['NotificationRule'][]>([])
 const channels = ref<ApiSchemas['NotificationChannel'][]>([])
@@ -70,21 +73,31 @@ function categoryLabel(key: string): string {
   return categoryLabelMap.value.get(key) ?? key
 }
 
-async function loadData() {
-  loading.value = true
+async function loadData(isRefresh = false) {
+  const seq = ++loadSeq
+  if (isRefresh && rules.value.length > 0) {
+    refreshing.value = true
+  } else {
+    loading.value = true
+  }
   localError.value = null
   try {
     const [rRes, cRes] = await Promise.all([
       integrationsApi.listNotificationRules({ limit: 100, sort_by: 'id', sort_dir: 'asc' }),
       integrationsApi.listNotificationChannels({ limit: 100 }),
     ])
+    if (seq !== loadSeq) return
     rules.value = rRes.items
     channels.value = cRes.items
-    updatedAt.value = new Date().toISOString()
+    markDataFresh()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -166,6 +179,7 @@ async function handleSaveRule() {
       rules.value = [...rules.value, created]
       notice.value = '已创建事件订阅规则。'
     }
+    markDataFresh()
     announceStatus(notice.value, 'polite')
     modalOpen.value = false
   } catch (err) {
@@ -194,22 +208,30 @@ async function confirmDeleteRule() {
 }
 
 onMounted(() => {
-  void loadData()
+  void loadData(false)
 })
 </script>
 
 <template>
-  <section class="cp-int-page" data-testid="notifications-rules-view">
-    <header class="cp-int-header">
-      <div class="cp-int-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="规则刷新" />
-        <h1>事件订阅与免打扰规则</h1>
-        <p class="cp-int-subtitle">
-          配置事件分类、最低严重级别、免打扰时段与紧急例外策略；高危或紧急告警支持穿透免打扰静默期。
-        </p>
-      </div>
-      <div class="cp-int-actions">
-        <button type="button" class="cp-btn" :disabled="loading" @click="loadData">↻ 刷新</button>
+  <section class="cp-page" data-testid="notifications-rules-view">
+    <PageHeader
+      title="事件订阅与免打扰规则"
+      :count="rules.length"
+      :count-label="`共 ${rules.length} 条规则`"
+      subtitle="按事件分类、最低严重级别、目标渠道与免打扰时段管理推送策略；高危与销毁预告可配置穿透免打扰静默期。"
+      show-bell-link
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn"
+          :disabled="loading || refreshing"
+          :aria-busy="refreshing"
+          @click="loadData(true)"
+        >
+          <CpIcon name="refresh" :size="16" />
+          <span>{{ refreshing ? '刷新中…' : '刷新' }}</span>
+        </button>
         <DisabledActionHint
           id="create-rule-hint"
           :disabled="!canWrite"
@@ -218,127 +240,141 @@ onMounted(() => {
           <template #default="{ describedBy, title, disabled }">
             <button
               type="button"
-              class="cp-btn cp-btn-primary"
+              class="cp-btn cp-btn-hero cp-btn-primary"
               data-testid="open-create-rule-btn"
               :disabled="disabled"
               :aria-describedby="describedBy"
               :title="title"
               @click="openCreateModal"
             >
-              + 新增订阅规则
+              <CpIcon name="plus" :size="18" />
+              <span>新增订阅规则</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
 
-    <NotificationsNavTabs />
+      <template #below>
+        <NotificationsNavTabs />
+      </template>
+    </PageHeader>
 
-    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadData" />
+    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadData(true)" />
 
     <div v-if="notice" class="cp-notice-box cp-notice-success" role="status" aria-live="polite" data-testid="rules-notice">
       {{ notice }}
     </div>
 
-    <div v-if="loading" class="cp-card" aria-busy="true">
-      <div class="cp-skeleton-line" style="width: 45%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 85%" />
+    <div v-if="loading" class="cp-table-card" style="padding: 20px" aria-busy="true">
+      <div class="cp-skeleton-line" style="width: 45%; margin-bottom: 12px" />
+      <div class="cp-skeleton-row" style="margin-bottom: 10px" />
+      <div class="cp-skeleton-row" />
     </div>
 
-    <div v-else-if="rules.length === 0" class="cp-card cp-empty-state" data-testid="rules-empty">
-      <p>暂未配置事件订阅与免打扰规则。</p>
-      <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="openCreateModal">
-        创建首条订阅规则
-      </button>
-    </div>
+    <EmptyState
+      v-else-if="rules.length === 0"
+      icon="notifications"
+      title="暂未配置事件订阅与免打扰规则"
+      description="将创建、销毁预告、流量熔断、DDNS 冲突等事件路由到已配置的通知渠道，并设定免打扰与紧急穿透策略。"
+      data-testid="rules-empty"
+    >
+      <template #actions>
+        <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="openCreateModal">
+          创建首条订阅规则
+        </button>
+      </template>
+    </EmptyState>
 
     <template v-else>
-      <div class="cp-card cp-table-wrap">
-        <table class="cp-table" aria-label="通知订阅规则列表">
-          <thead>
-            <tr>
-              <th>目标渠道</th>
-              <th>订阅事件分类</th>
-              <th>最低级别</th>
-              <th>免打扰时段与例外</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in rules" :key="r.id" :data-testid="`rule-row-${r.id}`">
-              <td><strong>{{ channelLabel(r.channel_id) }}</strong></td>
-              <td>
-                <div class="cp-chip-list">
-                  <span v-for="cat in r.categories" :key="cat" class="cp-badge">
-                    {{ categoryLabel(cat) }}
+      <div class="cp-table-card">
+        <div class="cp-table-wrap">
+          <table class="cp-table" aria-label="通知订阅规则列表">
+            <thead>
+              <tr>
+                <th>订阅事件分类</th>
+                <th>最低级别</th>
+                <th>目标渠道</th>
+                <th>免打扰窗口与紧急例外</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in rules" :key="r.id" :data-testid="`rule-row-${r.id}`">
+                <td>
+                  <div class="cp-chip-list">
+                    <span v-for="cat in r.categories" :key="cat" class="cp-badge">
+                      {{ categoryLabel(cat) }}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <span :class="SEVERITY_META[r.min_severity].badgeClass">
+                    {{ SEVERITY_META[r.min_severity].icon }} {{ SEVERITY_META[r.min_severity].label }}
                   </span>
-                </div>
-              </td>
-              <td>
-                <span :class="SEVERITY_META[r.min_severity].badgeClass">
-                  {{ SEVERITY_META[r.min_severity].icon }} {{ SEVERITY_META[r.min_severity].label }}
-                </span>
-              </td>
-              <td>
-                <span v-if="r.quiet_hours_start && r.quiet_hours_end">
-                  {{ r.quiet_hours_start }} ~ {{ r.quiet_hours_end }} ({{ r.timezone || 'UTC' }})
-                </span>
-                <span v-else class="cp-field-help">全天接收（未设免打扰）</span>
-                <div class="cp-field-help">
-                  {{ r.urgent_bypass_quiet_hours ? '✓ 紧急事件绕过免打扰' : '严格静默（不绕过）' }}
-                </div>
-              </td>
-              <td>
-                <span :class="r.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
-                  {{ r.enabled ? '✓ 启用' : '停用' }}
-                </span>
-              </td>
-              <td>
-                <div class="cp-row-actions">
-                  <DisabledActionHint
-                    :id="`edit-rule-hint-${r.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`edit-rule-${r.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="openEditModal(r)"
-                      >
-                        编辑
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                  <DisabledActionHint
-                    :id="`delete-rule-hint-${r.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-danger"
-                        :data-testid="`delete-rule-${r.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="deleteTarget = r"
-                      >
-                        删除
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                </td>
+                <td><strong>{{ channelLabel(r.channel_id) }}</strong></td>
+                <td>
+                  <span v-if="r.quiet_hours_start && r.quiet_hours_end" class="cp-num">
+                    {{ r.quiet_hours_start }} ~ {{ r.quiet_hours_end }} ({{ r.timezone || 'UTC' }})
+                  </span>
+                  <span v-else class="cp-field-help">全天接收（未设免打扰）</span>
+                  <div class="cp-field-help">
+                    {{ r.urgent_bypass_quiet_hours ? '✓ 紧急事件绕过免打扰' : '严格静默（不绕过）' }}
+                  </div>
+                </td>
+                <td>
+                  <span :class="r.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
+                    <span class="cp-status-dot" :class="r.enabled ? 'cp-status-dot--success' : 'cp-status-dot--neutral'" />
+                    {{ r.enabled ? '启用' : '停用' }}
+                  </span>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <DisabledActionHint
+                      :id="`edit-rule-hint-${r.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`edit-rule-${r.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="openEditModal(r)"
+                        >
+                          编辑
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                    <DisabledActionHint
+                      :id="`delete-rule-hint-${r.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-danger"
+                          :data-testid="`delete-rule-${r.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="deleteTarget = r"
+                        >
+                          删除
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="cp-mobile-cards" aria-label="通知规则卡片列表">
@@ -350,8 +386,15 @@ onMounted(() => {
             </span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>免打扰</span>
-            <span>{{ r.quiet_hours_start && r.quiet_hours_end ? `${r.quiet_hours_start}~${r.quiet_hours_end}` : '未开启' }}</span>
+            <span class="cp-text-muted">订阅分类</span>
+            <span>{{ r.categories.map(categoryLabel).join('、') }}</span>
+          </div>
+          <div class="cp-mobile-card-row">
+            <span class="cp-text-muted">免打扰</span>
+            <span class="cp-num">
+              {{ r.quiet_hours_start && r.quiet_hours_end ? `${r.quiet_hours_start}~${r.quiet_hours_end}` : '未开启' }}
+              · {{ r.urgent_bypass_quiet_hours ? '紧急穿透' : '严格静默' }}
+            </span>
           </div>
           <div class="cp-row-actions">
             <button type="button" class="cp-btn cp-btn-sm" :disabled="!canWrite" @click="openEditModal(r)">编辑</button>
@@ -410,7 +453,7 @@ onMounted(() => {
           </div>
         </div>
 
-        <div class="cp-card" style="padding: 12px">
+        <div class="cp-card" style="padding: 14px; background: var(--cp-surface-muted); box-shadow: none">
           <label class="cp-checkbox-row" style="margin-bottom: 8px">
             <input v-model="form.quiet_hours_enabled" type="checkbox" data-testid="rule-quiet-enabled-checkbox" />
             <span>启用免打扰时段 (Quiet Hours)</span>

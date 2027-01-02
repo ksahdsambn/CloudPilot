@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import AutomationModal from '../components/AutomationModal.vue'
 import AutomationSubnav from '../components/AutomationSubnav.vue'
 import { acquireConfirmationToken, automationApi } from '../api'
@@ -278,33 +280,42 @@ function formatInstanceLabel(instanceId: string): string {
   return inst ? `${inst.alias} (${inst.region})` : instanceId
 }
 
+const hasActiveFilters = computed(() => searchText.value.trim() !== '' || statusFilter.value !== 'all')
+
+function clearFilters() {
+  searchText.value = ''
+  statusFilter.value = 'all'
+}
+
 onMounted(() => {
   void loadData()
 })
 </script>
 
 <template>
-  <section class="cp-auto-page" data-testid="snapshot-policies-view">
-    <AutomationSubnav />
-
-    <header class="cp-auto-header">
-      <div class="cp-auto-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="自动快照策略" />
-        <h1>自动快照与保留策略</h1>
-        <p class="cp-auto-subtitle">
-          配置实例级定时快照 Cron / 周期、最大保留份数（<code>retain_count</code>）、保留天数与过期自动清理策略。
-          {{ isAdmin ? '（管理员可见全量策略）' : '（仅管理本人名下实例策略）' }}
-        </p>
-      </div>
-      <div class="cp-auto-actions">
+  <section class="cp-page cp-auto-page" data-testid="snapshot-policies-view">
+    <PageHeader
+      title="自动快照策略"
+      :count="policies.length"
+      count-label="自动快照策略总数"
+      :subtitle="`配置实例级定时快照 Cron、最大保留份数（retain_count）与保留天数（retain_days）。${isAdmin ? '（管理员可见全量策略）' : '（仅管理本人名下实例策略）'}`"
+    >
+      <template #actions>
+        <RouterLink to="/snapshots" class="cp-btn" data-testid="goto-snapshots-link">
+          <CpIcon name="snapshot" :size="16" />
+          <span>快照与恢复</span>
+          <CpIcon name="arrow-up-right" :size="14" />
+        </RouterLink>
         <button
           type="button"
           class="cp-btn"
           data-testid="refresh-snapshot-policies-btn"
           :disabled="loading"
+          :aria-busy="loading"
           @click="loadData"
         >
-          刷新
+          <CpIcon name="refresh" :size="16" />
+          <span>刷新</span>
         </button>
         <DisabledActionHint
           id="create-snapshot-policy-hint"
@@ -321,12 +332,15 @@ onMounted(() => {
               :title="title"
               @click="openCreateModal"
             >
-              + 新建快照策略
+              <CpIcon name="plus" :size="16" />
+              <span>新建快照策略</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
+
+    <AutomationSubnav />
 
     <ErrorBanner :error="localError" allow-retry :retrying="loading" @dismiss="localError = null" @retry="loadData" />
 
@@ -337,6 +351,8 @@ onMounted(() => {
     <div class="cp-notice-box cp-notice-warning">
       <strong>保留与计费提示（VM-04）：</strong>
       超出 <code>retain_count</code> 数量上限或超过 <code>retain_days</code> 天数的自动快照将按独立清理策略自动回收；快照按云端实际占用容量持续计费，删除策略不会删除既有云端快照。
+      如需手动快照或恢复到新实例，请前往
+      <RouterLink to="/snapshots" style="color: var(--cp-primary); font-weight: 600">快照管理</RouterLink>。
     </div>
 
     <div class="cp-card">
@@ -360,136 +376,163 @@ onMounted(() => {
             <option value="paused">已暂停</option>
           </select>
         </div>
+        <div v-if="hasActiveFilters" style="display: flex; align-items: flex-end">
+          <button type="button" class="cp-btn cp-btn-ghost" @click="clearFilters">清除筛选</button>
+        </div>
       </div>
     </div>
 
-    <div v-if="loading" class="cp-card" aria-busy="true">
-      <div class="cp-skeleton-line" style="width: 70%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 85%" />
+    <div v-if="loading" class="cp-skeleton-card" aria-busy="true" aria-label="正在加载自动快照策略">
+      <div class="cp-skeleton-line" style="width: 45%" />
+      <div class="cp-skeleton-row" />
+      <div class="cp-skeleton-row" />
     </div>
 
-    <div v-else-if="filteredPolicies.length === 0" class="cp-card cp-empty-state" data-testid="snapshot-policies-empty">
-      <p>暂无匹配的自动快照策略。</p>
-    </div>
+    <EmptyState
+      v-else-if="filteredPolicies.length === 0"
+      icon="snapshot"
+      :title="policies.length === 0 ? '暂无自动快照策略' : '暂无匹配的自动快照策略'"
+      :description="
+        policies.length === 0
+          ? '为实例配置定时快照 Cron、最大保留份数与保留天数后，将自动按周期创建并清理过期快照。'
+          : '请调整搜索关键词或状态筛选条件。'
+      "
+      data-testid="snapshot-policies-empty"
+    >
+      <template #actions>
+        <button v-if="hasActiveFilters" type="button" class="cp-btn" @click="clearFilters">清除筛选</button>
+        <button
+          v-else-if="canWrite"
+          type="button"
+          class="cp-btn cp-btn-primary"
+          @click="openCreateModal"
+        >
+          <CpIcon name="plus" :size="16" />
+          <span>新建快照策略</span>
+        </button>
+      </template>
+    </EmptyState>
 
     <template v-else>
-      <div class="cp-card cp-table-wrap">
-        <table class="cp-table" data-testid="snapshot-policies-table">
-          <thead>
-            <tr>
-              <th>策略 ID</th>
-              <th>目标实例</th>
-              <th>Cron 与 IANA 时区</th>
-              <th>清理与保留策略</th>
-              <th>状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="item in filteredPolicies" :key="item.id" :data-testid="`snapshot-policy-row-${item.id}`">
-              <td><code>{{ item.id }}</code></td>
-              <td>{{ formatInstanceLabel(item.instance_id) }}</td>
-              <td>
-                <code>{{ item.cron_expr }}</code>
-                <div class="cp-field-help">时区：{{ item.timezone }}</div>
-              </td>
-              <td>
-                <div>保留最近 <strong>{{ item.retain_count }}</strong> 份</div>
-                <div class="cp-field-help">最长保留 {{ item.retain_days }} 天后自动清理</div>
-              </td>
-              <td>
-                <span class="cp-badge" :class="item.enabled ? 'cp-badge-success' : 'cp-badge-warning'">
-                  <span aria-hidden="true">{{ item.enabled ? '●' : '⏸' }}</span>
-                  {{ item.enabled ? '已启用' : '已暂停' }}
-                </span>
-              </td>
-              <td>
-                <div class="cp-row-actions">
-                  <DisabledActionHint
-                    :id="`run-snap-${item.id}`"
-                    :disabled="!canWrite || !item.enabled"
-                    :reason-code="!canWrite ? 'READONLY_OR_INSUFFICIENT_SCOPE' : undefined"
-                    :reason="!canWrite ? undefined : '策略已暂停，请先恢复启用后再立即执行'"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-primary"
-                        :data-testid="`run-snapshot-policy-${item.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="runPolicyNow(item)"
-                      >
-                        立即快照
-                      </button>
-                    </template>
-                  </DisabledActionHint>
+      <div class="cp-table-card">
+        <div class="cp-table-wrap">
+          <table class="cp-table" data-testid="snapshot-policies-table">
+            <thead>
+              <tr>
+                <th>策略 ID</th>
+                <th>目标实例</th>
+                <th>Cron 与 IANA 时区</th>
+                <th>清理与保留策略</th>
+                <th>状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="item in filteredPolicies" :key="item.id" :data-testid="`snapshot-policy-row-${item.id}`">
+                <td><code class="cp-mono">{{ item.id }}</code></td>
+                <td>{{ formatInstanceLabel(item.instance_id) }}</td>
+                <td>
+                  <code class="cp-mono">{{ item.cron_expr }}</code>
+                  <div class="cp-field-help">时区：{{ item.timezone }}</div>
+                </td>
+                <td>
+                  <div>保留最近 <strong class="cp-num">{{ item.retain_count }}</strong> 份</div>
+                  <div class="cp-field-help">最长保留 <span class="cp-num">{{ item.retain_days }}</span> 天后自动清理</div>
+                </td>
+                <td>
+                  <span class="cp-badge" :class="item.enabled ? 'cp-badge-success' : 'cp-badge-warning'">
+                    <span class="cp-status-dot" :class="item.enabled ? 'cp-status-dot--success' : 'cp-status-dot--warning'" aria-hidden="true" />
+                    {{ item.enabled ? '已启用' : '已暂停' }}
+                  </span>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <DisabledActionHint
+                      :id="`run-snap-${item.id}`"
+                      :disabled="!canWrite || !item.enabled"
+                      :reason-code="!canWrite ? 'READONLY_OR_INSUFFICIENT_SCOPE' : undefined"
+                      :reason="!canWrite ? undefined : '策略已暂停，请先恢复启用后再立即执行'"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-primary"
+                          :data-testid="`run-snapshot-policy-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="runPolicyNow(item)"
+                        >
+                          立即快照
+                        </button>
+                      </template>
+                    </DisabledActionHint>
 
-                  <DisabledActionHint
-                    :id="`toggle-snap-${item.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`toggle-snapshot-policy-${item.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="toggleEnabled(item)"
-                      >
-                        {{ item.enabled ? '暂停' : '恢复' }}
-                      </button>
-                    </template>
-                  </DisabledActionHint>
+                    <DisabledActionHint
+                      :id="`toggle-snap-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`toggle-snapshot-policy-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="toggleEnabled(item)"
+                        >
+                          {{ item.enabled ? '暂停' : '恢复' }}
+                        </button>
+                      </template>
+                    </DisabledActionHint>
 
-                  <DisabledActionHint
-                    :id="`edit-snap-${item.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`edit-snapshot-policy-${item.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="openEditModal(item)"
-                      >
-                        编辑
-                      </button>
-                    </template>
-                  </DisabledActionHint>
+                    <DisabledActionHint
+                      :id="`edit-snap-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`edit-snapshot-policy-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="openEditModal(item)"
+                        >
+                          编辑
+                        </button>
+                      </template>
+                    </DisabledActionHint>
 
-                  <DisabledActionHint
-                    :id="`del-snap-${item.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-danger"
-                        :data-testid="`delete-snapshot-policy-${item.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="openDeleteModal(item)"
-                      >
-                        删除
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+                    <DisabledActionHint
+                      :id="`del-snap-${item.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-danger"
+                          :data-testid="`delete-snapshot-policy-${item.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="openDeleteModal(item)"
+                        >
+                          删除
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="cp-mobile-cards" data-testid="snapshot-policies-mobile-cards">
@@ -501,12 +544,12 @@ onMounted(() => {
             </span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>Cron / 时区</span>
-            <span><code>{{ item.cron_expr }}</code> · {{ item.timezone }}</span>
+            <span class="cp-text-muted">Cron / 时区</span>
+            <span><code class="cp-mono">{{ item.cron_expr }}</code> · {{ item.timezone }}</span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>保留规则</span>
-            <span>{{ item.retain_count }} 份 / {{ item.retain_days }} 天</span>
+            <span class="cp-text-muted">保留规则</span>
+            <span class="cp-num">{{ item.retain_count }} 份 / {{ item.retain_days }} 天</span>
           </div>
           <div class="cp-row-actions">
             <button type="button" class="cp-btn cp-btn-sm cp-btn-primary" :disabled="!canWrite || !item.enabled" @click="runPolicyNow(item)">
@@ -514,6 +557,9 @@ onMounted(() => {
             </button>
             <button type="button" class="cp-btn cp-btn-sm" :disabled="!canWrite" @click="toggleEnabled(item)">
               {{ item.enabled ? '暂停' : '恢复' }}
+            </button>
+            <button type="button" class="cp-btn cp-btn-sm" :disabled="!canWrite" @click="openEditModal(item)">
+              编辑
             </button>
             <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="!canWrite" @click="openDeleteModal(item)">
               删除

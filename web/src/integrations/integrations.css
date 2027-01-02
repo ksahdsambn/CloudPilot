@@ -1,216 +1,75 @@
-.cp-int-page {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+/* Integrations domain scoped styles (shared rules live in styles/base.css) */
+
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-']) {
+  min-width: 0;
 }
 
-.cp-int-header {
+:is(.cp-int-page, .cp-integrations-page) {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-int-header {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 16px;
 }
 
-.cp-int-title-group h1 {
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-int-title-group
+  h1 {
   margin: 4px 0 0;
-  font-size: 20px;
+  font-size: 28px;
+  line-height: 36px;
+  font-weight: 700;
 }
 
-.cp-int-subtitle {
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-int-subtitle {
   margin: 4px 0 0;
   color: var(--cp-text-muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 
-.cp-int-actions {
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-int-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
-.cp-int-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  border-bottom: 1px solid var(--cp-border);
-  padding-bottom: 10px;
-}
-
-.cp-int-tab {
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-checkbox-row {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 36px;
-  padding: 6px 12px;
-  border-radius: var(--cp-radius-sm);
-  border: 1px solid var(--cp-border);
-  background: var(--cp-surface);
-  color: var(--cp-text);
-  font-size: 13px;
-  font-weight: 600;
-  text-decoration: none;
+  font-size: 14px;
   cursor: pointer;
 }
 
-.cp-int-tab:hover {
-  background: var(--cp-surface-muted);
-}
-
-.cp-int-tab.active {
-  background: var(--cp-primary-bg);
-  border-color: var(--cp-primary-border);
-  color: var(--cp-primary-hover);
-}
-
-.cp-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.cp-grid-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.cp-form-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.cp-field-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.cp-field-group label {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.cp-field-help {
-  margin: 0;
-  font-size: 12px;
-  color: var(--cp-text-muted);
-}
-
-.cp-checkbox-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.cp-checkbox-grid {
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-checkbox-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 6px 12px;
+  gap: 8px 12px;
 }
 
-.cp-table-wrap {
-  width: 100%;
-  overflow-x: auto;
-}
-
-.cp-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-.cp-table th,
-.cp-table td {
-  text-align: left;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--cp-border);
-  vertical-align: top;
-}
-
-.cp-table th {
-  font-weight: 600;
-  color: var(--cp-text-muted);
-  background: var(--cp-surface-muted);
-  white-space: nowrap;
-}
-
-.cp-mobile-cards {
-  display: none;
-}
-
-.cp-row-actions {
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-filter-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-
-.cp-chip-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.cp-code-box {
-  background: var(--cp-surface-muted);
-  border: 1px solid var(--cp-border);
-  border-radius: var(--cp-radius-sm);
-  padding: 10px 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  line-height: 1.5;
-  overflow-x: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  margin: 0;
-}
-
-.cp-notice-box {
-  padding: 10px 12px;
-  border-radius: var(--cp-radius-sm);
-  border: 1px solid var(--cp-border);
-  background: var(--cp-surface-muted);
-  font-size: 13px;
-}
-
-.cp-notice-warning {
-  background: var(--cp-warning-bg);
-  border-color: var(--cp-warning-border);
-  color: var(--cp-warning);
-}
-
-.cp-notice-danger {
-  background: var(--cp-danger-bg);
-  border-color: var(--cp-danger-border);
-  color: var(--cp-danger);
-}
-
-.cp-notice-success {
-  background: var(--cp-success-bg);
-  border-color: var(--cp-success-border);
-  color: var(--cp-success);
-}
-
-.cp-notice-primary {
-  background: var(--cp-primary-bg);
-  border-color: var(--cp-primary-border);
-  color: var(--cp-primary-hover);
-}
-
-.cp-filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
   align-items: flex-end;
 }
 
-.cp-filter-item {
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-filter-item {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -218,90 +77,75 @@
   flex: 1 1 180px;
 }
 
-.cp-filter-item label {
-  font-size: 12px;
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-filter-item
+  label {
+  font-size: 13px;
   font-weight: 600;
   color: var(--cp-text-muted);
 }
 
-.cp-empty-state {
-  padding: 24px 16px;
-  text-align: center;
-  color: var(--cp-text-muted);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-
-.cp-stat-strip {
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-stat-strip {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: 16px;
 }
 
-.cp-stat-tile {
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-stat-tile {
   background: var(--cp-surface);
   border: 1px solid var(--cp-border);
-  border-radius: var(--cp-radius);
-  padding: 12px 14px;
+  border-radius: var(--cp-radius-compact);
+  padding: 16px 20px;
+  box-shadow: var(--cp-shadow-card);
 }
 
-.cp-stat-label {
-  font-size: 12px;
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-stat-tile
+  .cp-stat-label {
+  font-size: 13px;
   color: var(--cp-text-muted);
 }
 
-.cp-stat-value {
-  font-size: 20px;
+:is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+  .cp-stat-tile
+  .cp-stat-value {
+  font-size: 24px;
   font-weight: 700;
-  margin-top: 2px;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 1023px) {
-  .cp-grid-3,
-  .cp-stat-strip {
+  :is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+    .cp-stat-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  :is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+    .cp-checkbox-row {
+    min-height: 40px;
+    min-width: 40px;
   }
 }
 
 @media (max-width: 767px) {
-  .cp-grid-2,
-  .cp-grid-3,
-  .cp-stat-strip {
-    grid-template-columns: 1fr;
+  :is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+    .cp-int-title-group
+    h1 {
+    font-size: 22px;
+    line-height: 30px;
   }
 
-  .cp-table-wrap {
-    display: none;
+  :is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+    .cp-stat-strip {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .cp-mobile-cards {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .cp-mobile-card {
-    border: 1px solid var(--cp-border);
-    border-radius: var(--cp-radius);
-    padding: 12px;
-    background: var(--cp-surface);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .cp-mobile-card-row {
-    display: flex;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 13px;
-  }
-
-  .cp-int-tab,
-  .cp-btn,
-  .cp-checkbox-row {
+  :is(.cp-int-page, .cp-integrations-page, [data-testid^='dns-'], [data-testid^='notifications-'])
+    .cp-checkbox-row {
     min-height: 44px;
+    min-width: 44px;
   }
 }

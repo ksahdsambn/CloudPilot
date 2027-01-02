@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import UserAvatar from '@/components/UserAvatar.vue'
 import { useAuthStore } from '@/shell/authStore'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import QuotaMetricCard from '../components/QuotaMetricCard.vue'
 import { accessApi, acquireConfirmationToken } from '../api'
 import '../access.css'
@@ -29,7 +30,6 @@ const userId = computed(() => String(route.params.id || ''))
 
 const loading = ref(true)
 const saving = ref(false)
-const updatedAt = ref<string | null>(null)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
 
@@ -121,36 +121,45 @@ function toggleArrayItem(list: string[], value: string) {
   else list.push(value)
 }
 
+let loadSeq = 0
+
 async function loadAll() {
   if (!isAdmin.value) {
     loading.value = false
     return
   }
+  const seq = ++loadSeq
+  const currentId = userId.value
   loading.value = true
   localError.value = null
   try {
     const [u, q, accRes, bundleRes, bpRes] = await Promise.all([
-      accessApi.getUser(userId.value),
-      accessApi.getUserQuotas(userId.value),
+      accessApi.getUser(currentId),
+      accessApi.getUserQuotas(currentId),
       accessApi.listAccounts({ limit: 100 }).catch(() => ({ items: [] as ApiSchemas['CloudAccount'][] })),
       accessApi.listBundles().catch(() => [] as ApiSchemas['BundleCatalogItem'][]),
       accessApi.listBlueprints().catch(() => [] as ApiSchemas['BlueprintCatalogItem'][]),
     ])
+    if (seq !== loadSeq) return
     user.value = u
     quota.value = q
     accounts.value = accRes.items
     bundles.value = bundleRes
     blueprints.value = bpRes
     syncFormFromQuota(q)
-    updatedAt.value = new Date().toISOString()
+    auth.markDataFresh()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
 async function handleSaveQuota() {
+  notice.value = ''
   if (validationErrors.value.length > 0 || !user.value) return
   saving.value = true
   localError.value = null
@@ -184,7 +193,7 @@ async function handleSaveQuota() {
     const updated = await accessApi.updateUserQuotas(user.value.id, payload, token)
     quota.value = updated
     syncFormFromQuota(updated)
-    updatedAt.value = new Date().toISOString()
+    auth.markDataFresh()
     notice.value = `已保存用户「${user.value.username}」的多维资源配额配置。`
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
@@ -193,69 +202,100 @@ async function handleSaveQuota() {
   }
 }
 
+watch(userId, (newId, oldId) => {
+  if (!newId || newId === oldId) return
+  user.value = null
+  quota.value = null
+  localError.value = null
+  notice.value = ''
+  void loadAll()
+})
+
 onMounted(() => {
   void loadAll()
 })
 </script>
 
 <template>
-  <section class="cp-access-page" aria-label="用户多维配额配置">
-    <header class="cp-access-header">
-      <div class="cp-access-title-group">
-        <span class="cp-badge cp-badge-primary">用户配额管理 · ID-03</span>
-        <h1>
-          用户多维配额配置
-          <span v-if="user" style="font-weight: 500;">· {{ user.display_name || user.username }}</span>
-        </h1>
-        <p class="cp-access-subtitle">
-          配置可用账号、区域、套餐、镜像、实例台数、日创建、月流量、月预算与单价上限、日换 IP、DDNS 及销毁授权。
-        </p>
-      </div>
-      <div class="cp-access-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="配额数据" />
-        <router-link to="/users" class="cp-btn cp-btn-sm">返回用户列表</router-link>
-      </div>
-    </header>
+  <section class="cp-page" aria-label="用户多维配额配置">
+    <PageHeader
+      :title="user ? `配额配置 · ${user.display_name || user.username}` : '用户多维配额配置'"
+      back-to="/users"
+      back-label="用户管理"
+      breadcrumb="用户配额配置"
+      subtitle="配置可用账号、区域、套餐、镜像、实例台数、日创建、月流量、预算与单价上限及销毁授权。"
+      :show-search-link="true"
+      :show-bell-link="true"
+    />
 
     <div v-if="!isAdmin" class="cp-notice-box cp-notice-danger" role="alert">
       仅超级管理员可修改用户配额（普通用户与只读用户请前往「我的配额与用量」查看）。
     </div>
 
-    <div class="cp-form-stack" v-else>
+    <div v-else class="cp-form-stack">
       <ErrorBanner :error="localError" @dismiss="localError = null" />
       <div v-if="notice" class="cp-notice-box cp-notice-success" role="status" data-testid="user-quota-notice">
         {{ notice }}
       </div>
 
-      <div v-if="loading" class="cp-card cp-form-stack" role="status">
-        <div class="cp-skeleton-line" style="width: 60%" />
-        <div class="cp-skeleton-line" style="width: 85%" />
+      <div v-if="loading" class="cp-form-stack" role="status" aria-label="正在加载用户配额">
+        <div class="cp-skeleton-grid">
+          <div v-for="i in 3" :key="i" class="cp-skeleton-card">
+            <div class="cp-skeleton-line" style="width: 50%" />
+            <div class="cp-skeleton-line" style="width: 85%" />
+          </div>
+        </div>
       </div>
 
-      <div class="cp-form-stack" v-else-if="user && quota">
-        <!-- User summary -->
-        <article class="cp-card cp-access-header" style="align-items: center;">
-          <div>
-            <strong>{{ user.username }}</strong>（{{ user.email }}）
-            <span :class="ROLE_META[user.role].badgeClass" style="margin-left: 8px;">
-              {{ ROLE_META[user.role].label }}
-            </span>
+      <div v-else-if="user && quota" class="cp-form-stack">
+        <!-- User Summary -->
+        <article class="cp-card cp-user-summary-card">
+          <div class="cp-user-summary-left">
+            <UserAvatar :name="user.display_name || user.username" :size="48" />
+            <div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <strong style="font-size: 18px;">{{ user.display_name || user.username }}</strong>
+                <span :class="ROLE_META[user.role].badgeClass">{{ ROLE_META[user.role].label }}</span>
+              </div>
+              <div class="cp-field-help">{{ user.username }} · {{ user.email }}</div>
+            </div>
           </div>
-          <div class="cp-field-help">
-            当前配额有效期截止：{{ quota.valid_until ? formatUtcDateTime(quota.valid_until) : '永久有效' }}
+          <div class="cp-field-help cp-num">
+            配额有效期截止：{{ quota.valid_until ? formatUtcDateTime(quota.valid_until) : '永久有效' }}
           </div>
         </article>
 
-        <!-- Live used/reserved/remaining metrics + delayed billed vs committed cost -->
+        <!-- Live QuotaMetricCard Cards -->
         <div class="cp-grid-3" data-testid="live-quota-metrics">
-          <QuotaMetricCard title="实例存量台数" :metric="quota.instances" />
-          <QuotaMetricCard title="每日创建次数" :metric="quota.daily_creates" reset-hint="每日 UTC 00:00 重置（删机不退还）" />
-          <QuotaMetricCard title="月度流量配额" :metric="quota.monthly_traffic_bytes" :is-bytes="true" reset-hint="每月 UTC 1 日 00:00 重置" />
-          <QuotaMetricCard title="每日动态换 IP 次数" :metric="quota.daily_ip_rotations" reset-hint="每日 UTC 00:00 重置" />
-          <QuotaMetricCard title="DDNS 绑定记录数" :metric="quota.ddns_records" reset-hint="绑定释放后恢复" />
-          <article class="cp-card cp-form-stack" data-testid="budget-cost-separation-card">
-            <h3 style="margin: 0; font-size: 14px;">预算与费用隔离视图（延迟入账 vs 已承诺预留）</h3>
-            <div class="cp-notice-box cp-notice-primary">
+          <QuotaMetricCard title="实例存量台数" icon="instances" :metric="quota.instances" />
+          <QuotaMetricCard
+            title="每日创建次数"
+            icon="plus"
+            :metric="quota.daily_creates"
+            reset-hint="每日 UTC 00:00 重置（删机不退还）"
+          />
+          <QuotaMetricCard
+            title="月度流量配额"
+            icon="traffic"
+            :metric="quota.monthly_traffic_bytes"
+            :is-bytes="true"
+            reset-hint="每月 UTC 1 日 00:00 重置"
+          />
+          <QuotaMetricCard
+            title="每日动态换 IP 次数"
+            icon="swap"
+            :metric="quota.daily_ip_rotations"
+            reset-hint="每日 UTC 00:00 重置"
+          />
+          <QuotaMetricCard
+            title="DDNS 绑定记录数"
+            icon="dns"
+            :metric="quota.ddns_records"
+            reset-hint="绑定释放后恢复"
+          />
+          <article class="cp-card-compact cp-form-stack" data-testid="budget-cost-separation-card">
+            <h3 style="margin: 0; font-size: 15px;">预算与费用隔离视图</h3>
+            <div class="cp-notice-box cp-notice-primary cp-num">
               <div>月预算上限：<strong>{{ formatMoney(quota.monthly_budget) }}</strong></div>
               <div>已入账延迟消费 (Delayed Billed)：<strong>{{ formatMoney(quota.monthly_budget_used) }}</strong></div>
               <div>已承诺预留预计费用 (Committed)：<strong>{{ formatMoney(quota.monthly_budget_reserved) }}</strong></div>
@@ -265,16 +305,21 @@ onMounted(() => {
           </article>
         </div>
 
-        <!-- Full-dimension Quota Editor -->
-        <form class="cp-card cp-form-stack" @submit.prevent="handleSaveQuota" data-testid="quota-editor-form">
-          <h2 style="margin: 0; font-size: 16px;">编辑全维度配额限制</h2>
-
+        <!-- Multi-dimensional Authorization & Quota Scope Form -->
+        <form class="cp-form-stack" data-testid="quota-editor-form" @submit.prevent="handleSaveQuota">
+          <!-- Scope Groups (stacked neatly on mobile by account/region/bundle/blueprint) -->
           <div class="cp-grid-2">
-            <!-- Allowed Accounts -->
-            <div class="cp-field-group">
-              <label>授权云账号范围（allowed_account_ids）</label>
+            <article class="cp-card cp-form-stack" data-testid="scope-group-accounts">
+              <div class="cp-scope-head">
+                <h2 class="cp-scope-title">授权云账号</h2>
+                <span class="cp-badge cp-num">已选 {{ form.allowed_account_ids.length }}</span>
+              </div>
               <div class="cp-chip-list">
-                <label v-for="acc in accounts" :key="acc.id" class="cp-check-label" style="font-weight: 400;">
+                <label
+                  v-for="acc in accounts"
+                  :key="acc.id"
+                  class="cp-check-label cp-scope-pill"
+                >
                   <input
                     type="checkbox"
                     :checked="form.allowed_account_ids.includes(acc.id)"
@@ -284,28 +329,40 @@ onMounted(() => {
                 </label>
                 <span v-if="accounts.length === 0" class="cp-field-help">暂无已接入云账号</span>
               </div>
-            </div>
+            </article>
 
-            <!-- Allowed Regions -->
-            <div class="cp-field-group">
-              <label>允许区域范围（allowed_regions）</label>
+            <article class="cp-card cp-form-stack" data-testid="scope-group-regions">
+              <div class="cp-scope-head">
+                <h2 class="cp-scope-title">允许区域范围</h2>
+                <span class="cp-badge cp-num">已选 {{ form.allowed_regions.length }}</span>
+              </div>
               <div class="cp-chip-list">
-                <label v-for="reg in COMMON_LIGHTSAIL_REGIONS" :key="reg.id" class="cp-check-label" style="font-weight: 400;">
+                <label
+                  v-for="reg in COMMON_LIGHTSAIL_REGIONS"
+                  :key="reg.id"
+                  class="cp-check-label cp-scope-pill"
+                >
                   <input
                     type="checkbox"
                     :checked="form.allowed_regions.includes(reg.id)"
                     @change="toggleArrayItem(form.allowed_regions, reg.id)"
                   />
-                  <span>{{ reg.id }}</span>
+                  <span class="cp-mono">{{ reg.id }}</span>
                 </label>
               </div>
-            </div>
+            </article>
 
-            <!-- Allowed Bundles -->
-            <div class="cp-field-group">
-              <label>允许套餐规格（allowed_bundles）</label>
+            <article class="cp-card cp-form-stack" data-testid="scope-group-bundles">
+              <div class="cp-scope-head">
+                <h2 class="cp-scope-title">允许套餐规格</h2>
+                <span class="cp-badge cp-num">已选 {{ form.allowed_bundles.length }}</span>
+              </div>
               <div class="cp-chip-list">
-                <label v-for="b in bundles" :key="b.bundle_id" class="cp-check-label" style="font-weight: 400;">
+                <label
+                  v-for="b in bundles"
+                  :key="b.bundle_id"
+                  class="cp-check-label cp-scope-pill"
+                >
                   <input
                     type="checkbox"
                     :checked="form.allowed_bundles.includes(b.bundle_id)"
@@ -313,14 +370,21 @@ onMounted(() => {
                   />
                   <span>{{ b.bundle_id }} ({{ formatMoney(b.price_per_month) }}/月)</span>
                 </label>
+                <span v-if="bundles.length === 0" class="cp-field-help">暂无可用套餐目录</span>
               </div>
-            </div>
+            </article>
 
-            <!-- Allowed Blueprints -->
-            <div class="cp-field-group">
-              <label>允许系统镜像（allowed_blueprints）</label>
+            <article class="cp-card cp-form-stack" data-testid="scope-group-blueprints">
+              <div class="cp-scope-head">
+                <h2 class="cp-scope-title">允许系统镜像</h2>
+                <span class="cp-badge cp-num">已选 {{ form.allowed_blueprints.length }}</span>
+              </div>
               <div class="cp-chip-list">
-                <label v-for="bp in blueprints" :key="bp.blueprint_id" class="cp-check-label" style="font-weight: 400;">
+                <label
+                  v-for="bp in blueprints"
+                  :key="bp.blueprint_id"
+                  class="cp-check-label cp-scope-pill"
+                >
                   <input
                     type="checkbox"
                     :checked="form.allowed_blueprints.includes(bp.blueprint_id)"
@@ -328,59 +392,101 @@ onMounted(() => {
                   />
                   <span>{{ bp.name }}</span>
                 </label>
+                <span v-if="blueprints.length === 0" class="cp-field-help">暂无可用镜像目录</span>
+              </div>
+            </article>
+          </div>
+
+          <!-- Numeric Quota Limits & Permissions -->
+          <article class="cp-card cp-form-stack" data-testid="scope-group-limits">
+            <h2 class="cp-scope-title">配额数值上限与有效期限</h2>
+            <div class="cp-grid-3">
+              <div class="cp-field-group">
+                <label for="q-max-instances">实例存量台数上限（留空无限制）</label>
+                <input id="q-max-instances" v-model="form.max_instances_str" type="text" inputmode="numeric" class="cp-input cp-num" />
+              </div>
+              <div class="cp-field-group">
+                <label for="q-daily-creates">每日创建上限（UTC 0 点重置）</label>
+                <input id="q-daily-creates" v-model="form.daily_create_limit_str" type="text" inputmode="numeric" class="cp-input cp-num" />
+              </div>
+              <div class="cp-field-group">
+                <label for="q-traffic-gib">月度流量上限（GiB，UTC 月界重置）</label>
+                <input id="q-traffic-gib" v-model="form.monthly_traffic_gib_str" type="text" inputmode="decimal" class="cp-input cp-num" />
+              </div>
+              <div class="cp-field-group">
+                <label for="q-currency">预算核算币种（ISO 4217）</label>
+                <input id="q-currency" v-model="form.currency" type="text" maxlength="3" class="cp-input cp-mono" />
+              </div>
+              <div class="cp-field-group">
+                <label for="q-monthly-budget">月费用预算上限</label>
+                <input id="q-monthly-budget" v-model="form.monthly_budget_str" type="text" inputmode="decimal" class="cp-input cp-num" placeholder="如 50.00" />
+              </div>
+              <div class="cp-field-group">
+                <label for="q-max-price">最高单机月单价上限</label>
+                <input id="q-max-price" v-model="form.max_instance_price_str" type="text" inputmode="decimal" class="cp-input cp-num" placeholder="如 12.00" />
+              </div>
+              <div class="cp-field-group">
+                <label for="q-ip-rotations">每日换 IP 次数上限（UTC 0 点重置）</label>
+                <input id="q-ip-rotations" v-model="form.daily_ip_rotation_limit_str" type="text" inputmode="numeric" class="cp-input cp-num" />
+              </div>
+              <div class="cp-field-group">
+                <label for="q-ddns-limit">DDNS 记录数量上限</label>
+                <input id="q-ddns-limit" v-model="form.max_ddns_records_str" type="text" inputmode="numeric" class="cp-input cp-num" />
+              </div>
+              <div class="cp-field-group">
+                <label for="q-valid-until">使用期限 / 过期时间（UTC，可选）</label>
+                <input id="q-valid-until" v-model="form.valid_until_local" type="datetime-local" class="cp-input" />
               </div>
             </div>
-          </div>
+          </article>
 
-          <div class="cp-grid-3">
-            <div class="cp-field-group">
-              <label for="q-max-instances">实例存量台数上限（留空无限制）</label>
-              <input id="q-max-instances" v-model="form.max_instances_str" type="text" inputmode="numeric" class="cp-input" />
-            </div>
-            <div class="cp-field-group">
-              <label for="q-daily-creates">每日创建上限（UTC 0 点重置）</label>
-              <input id="q-daily-creates" v-model="form.daily_create_limit_str" type="text" inputmode="numeric" class="cp-input" />
-            </div>
-            <div class="cp-field-group">
-              <label for="q-traffic-gib">月度流量上限（GiB，UTC 月界重置）</label>
-              <input id="q-traffic-gib" v-model="form.monthly_traffic_gib_str" type="text" inputmode="decimal" class="cp-input" />
-            </div>
-            <div class="cp-field-group">
-              <label for="q-currency">预算核算币种（ISO 4217）</label>
-              <input id="q-currency" v-model="form.currency" type="text" maxlength="3" class="cp-input" />
-            </div>
-            <div class="cp-field-group">
-              <label for="q-monthly-budget">月费用预算上限</label>
-              <input id="q-monthly-budget" v-model="form.monthly_budget_str" type="text" inputmode="decimal" class="cp-input" placeholder="如 50.00" />
-            </div>
-            <div class="cp-field-group">
-              <label for="q-max-price">最高单机月单价上限</label>
-              <input id="q-max-price" v-model="form.max_instance_price_str" type="text" inputmode="decimal" class="cp-input" placeholder="如 12.00" />
-            </div>
-            <div class="cp-field-group">
-              <label for="q-ip-rotations">每日换 IP 次数上限（UTC 0 点重置）</label>
-              <input id="q-ip-rotations" v-model="form.daily_ip_rotation_limit_str" type="text" inputmode="numeric" class="cp-input" />
-            </div>
-            <div class="cp-field-group">
-              <label for="q-ddns-limit">DDNS 记录数量上限</label>
-              <input id="q-ddns-limit" v-model="form.max_ddns_records_str" type="text" inputmode="numeric" class="cp-input" />
-            </div>
-            <div class="cp-field-group">
-              <label for="q-valid-until">使用期限 / 过期时间（UTC，可选）</label>
-              <input id="q-valid-until" v-model="form.valid_until_local" type="datetime-local" class="cp-input" />
-            </div>
-          </div>
+          <!-- Destruction Permission Switches -->
+          <article class="cp-card cp-form-stack" data-testid="scope-group-permissions">
+            <h2 class="cp-scope-title">销毁与危险操作权限开关</h2>
+            <div class="cp-grid-2">
+              <label class="cp-switch-card" for="q-allow-destroy">
+                <div class="cp-switch-text">
+                  <strong>允许手动销毁本人实例（<code>allow_destroy</code>）</strong>
+                  <span class="cp-field-help">
+                    当前状态：{{ form.allow_destroy ? '已开启（允许执行确认销毁）' : '已关闭（禁止手动销毁）' }}
+                  </span>
+                </div>
+                <span class="cp-switch-control">
+                  <input
+                    id="q-allow-destroy"
+                    v-model="form.allow_destroy"
+                    type="checkbox"
+                    role="switch"
+                    :aria-checked="form.allow_destroy"
+                    class="cp-switch-input"
+                    data-testid="toggle-allow-destroy"
+                  />
+                  <span class="cp-switch-track" aria-hidden="true" />
+                </span>
+              </label>
 
-          <div class="cp-grid-2">
-            <label class="cp-check-label">
-              <input v-model="form.allow_destroy" type="checkbox" data-testid="toggle-allow-destroy" />
-              <span>允许手动销毁本人实例（<code>allow_destroy</code>）</span>
-            </label>
-            <label class="cp-check-label">
-              <input v-model="form.allow_auto_destroy" type="checkbox" data-testid="toggle-allow-auto-destroy" />
-              <span>允许配置自动销毁规则（<code>allow_auto_destroy</code>，仍受紧急通知渠道门禁约束）</span>
-            </label>
-          </div>
+              <label class="cp-switch-card" for="q-allow-auto-destroy">
+                <div class="cp-switch-text">
+                  <strong>允许配置自动销毁规则（<code>allow_auto_destroy</code>）</strong>
+                  <span class="cp-field-help">
+                    当前状态：{{ form.allow_auto_destroy ? '已开启（仍受紧急通知渠道门禁约束）' : '已关闭' }}
+                  </span>
+                </div>
+                <span class="cp-switch-control">
+                  <input
+                    id="q-allow-auto-destroy"
+                    v-model="form.allow_auto_destroy"
+                    type="checkbox"
+                    role="switch"
+                    :aria-checked="form.allow_auto_destroy"
+                    class="cp-switch-input"
+                    data-testid="toggle-allow-auto-destroy"
+                  />
+                  <span class="cp-switch-track" aria-hidden="true" />
+                </span>
+              </label>
+            </div>
+          </article>
 
           <div v-if="validationErrors.length > 0" class="cp-notice-box cp-notice-danger" role="alert" data-testid="quota-validation-errors">
             <strong>输入校验未通过：</strong>
@@ -413,3 +519,114 @@ onMounted(() => {
     </div>
   </section>
 </template>
+
+<style scoped>
+.cp-user-summary-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.cp-user-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.cp-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cp-scope-title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 700;
+  color: var(--cp-text);
+}
+
+.cp-scope-pill {
+  padding: 6px 10px;
+  border: 1px solid var(--cp-border);
+  border-radius: 10px;
+  background: var(--cp-surface-muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.cp-switch-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: var(--cp-radius-sm);
+  border: 1px solid var(--cp-border);
+  background: var(--cp-surface-muted);
+  cursor: pointer;
+}
+
+.cp-switch-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.cp-switch-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.cp-switch-input {
+  position: absolute;
+  opacity: 0;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.cp-switch-track {
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--cp-border-strong);
+  position: relative;
+  transition: background-color 160ms var(--cp-ease-enter);
+}
+
+.cp-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  transition: transform 160ms var(--cp-ease-enter);
+}
+
+.cp-switch-input:checked + .cp-switch-track {
+  background: var(--cp-primary);
+}
+
+.cp-switch-input:checked + .cp-switch-track::after {
+  transform: translateX(18px);
+}
+
+.cp-switch-input:focus-visible + .cp-switch-track {
+  outline: 2px solid var(--cp-focus);
+  outline-offset: 2px;
+}
+</style>

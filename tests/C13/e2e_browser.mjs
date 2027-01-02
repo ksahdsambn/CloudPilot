@@ -337,6 +337,8 @@ async function cmdPhase1BootstrapAndAccounts(req) {
   await b.waitForUrlIncludes('/overview');
 
   // 5. Logout & Login with Password + TOTP MFA challenge
+  await b.click('[data-testid="profile-menu-trigger"]');
+  await b.waitForSelector('[data-testid="profile-dropdown-menu"]');
   await b.click('[data-testid="logout-btn"]');
   await b.waitForUrlIncludes('/login');
   await b.waitForSelector('[data-testid="login-form"]');
@@ -389,7 +391,7 @@ async function cmdPhase1BootstrapAndAccounts(req) {
   );
 
   // Capture created account IDs from detail links
-  const detailHrefs = await b.evalJs(`Array.from(document.querySelectorAll('[data-testid^="account-detail-link-"]')).map(a => ({ id: a.getAttribute('data-testid').replace('account-detail-link-', ''), href: a.getAttribute('href'), rowText: a.closest('tr')?.innerText || '' }))`);
+  const detailHrefs = await b.evalJs(`Array.from(document.querySelectorAll('[data-testid^="account-detail-link-"]')).map(a => ({ id: a.getAttribute('data-testid').replace('account-detail-link-', ''), href: a.getAttribute('href'), rowText: (a.closest('[data-testid^="account-card-"], [data-testid^="account-row-"], article, tr') || a.parentElement)?.innerText || '' }))`);
   const mode1Entry = detailHrefs.find((x) => x.rowText.includes(req.mode1Alias));
   const mode2Entry = detailHrefs.find((x) => x.rowText.includes(req.mode2Alias));
   if (!mode1Entry || !mode2Entry) {

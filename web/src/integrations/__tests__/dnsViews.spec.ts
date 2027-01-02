@@ -68,7 +68,7 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
     vi.restoreAllMocks()
   })
 
-  it('DnsProvidersView covers all 5 adapters, masks secrets on edit, enforces 3-role controls, and sends X-Confirmation-Token', async () => {
+  it('DnsProvidersView renders 5-adapter card grid, masks secrets on edit, enforces 3-role controls, and sends X-Confirmation-Token', async () => {
     // member & readonly cannot create/edit/see masked secrets
     for (const roleUser of [memberUser, readonlyUser]) {
       const roleRouter = await makeTestRouter(roleUser, '/dns/providers')
@@ -79,6 +79,8 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
 
       const w = trackMount(DnsProvidersView, roleRouter)
       await flushPromises()
+      expect(w.find('[data-testid="page-header"]').exists()).toBe(true)
+      expect(w.find('[data-testid="dns-subnav"]').exists()).toBe(true)
       expect(
         (w.find('[data-testid="open-create-dns-provider-btn"]').element as HTMLButtonElement).disabled,
       ).toBe(true)
@@ -87,7 +89,7 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
       w.unmount()
     }
 
-    // super_admin: sees all 5 providers, creates custom_webhook with confirmationToken, edits without exposing plaintext secrets, tests connection
+    // super_admin: sees all 5 providers in card grid, creates custom_webhook with confirmationToken, edits without exposing plaintext secrets, tests connection
     const router = await makeTestRouter(adminUser, '/dns/providers')
     vi.spyOn(apiClient, 'get').mockResolvedValue({
       items: MOCK_DNS_PROVIDERS,
@@ -124,12 +126,17 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
     const wrapper = trackMount(DnsProvidersView, router)
     await flushPromises()
 
-    // All 5 provider kinds rendered
+    expect(wrapper.find('[data-testid="dns-providers-grid"]').exists()).toBe(true)
+    // All 5 provider kinds rendered as cards
     for (const p of MOCK_DNS_PROVIDERS) {
       expect(wrapper.find(`[data-testid="dns-provider-row-${p.id}"]`).exists()).toBe(true)
     }
 
-    // Filter by alidns / dnspod / route53
+    // Filter by pill & select
+    await wrapper.find('[data-testid="dns-provider-pill-alidns"]').trigger('click')
+    expect(wrapper.find('[data-testid="dns-provider-row-dns_prov_ali"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="dns-provider-row-dns_prov_cf"]').exists()).toBe(false)
+
     await wrapper.find('[data-testid="dns-provider-kind-filter"]').setValue('dnspod')
     expect(wrapper.find('[data-testid="dns-provider-row-dns_prov_dnspod"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="dns-provider-row-dns_prov_cf"]').exists()).toBe(false)
@@ -168,16 +175,25 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
     })
     await flushPromises()
 
-    // Test connection
+    // Typing a secret and cancelling immediately wipes credential inputs
+    await wrapper.find('[data-testid="open-create-dns-provider-btn"]').trigger('click')
+    await wrapper.find('[data-testid="dns-cred-input-api_token"]').setValue('typed-secret-to-wipe')
+    await wrapper.find('.cp-modal-dialog button[aria-label="关闭弹窗"]').trigger('click')
+    await wrapper.find('[data-testid="open-create-dns-provider-btn"]').trigger('click')
+    expect((wrapper.find('[data-testid="dns-cred-input-api_token"]').element as HTMLInputElement).value).toBe('')
+    await wrapper.find('.cp-modal-dialog button[aria-label="关闭弹窗"]').trigger('click')
+
+    // Test connection shows independent card feedback & top notice
     await wrapper.find('[data-testid="test-dns-provider-dns_prov_cf"]').trigger('click')
     await vi.waitFor(() => {
       expect(wrapper.find('[data-testid="dns-providers-notice"]').text()).toContain('连接测试成功')
+      expect(wrapper.find('[data-testid="dns-provider-test-feedback-dns_prov_cf"]').text()).toContain('连接校验通过')
     })
 
     wrapper.unmount()
   })
 
-  it('DnsZonesView supports super_admin zone grants with confirmation token and clean read-only view for member/readonly', async () => {
+  it('DnsZonesView supports super_admin zone grants CRUD/revoke with confirmation token and clean read-only view for member/readonly', async () => {
     // member / readonly view granted zones cleanly with DisabledActionHint on create
     for (const roleUser of [memberUser, readonlyUser]) {
       const roleRouter = await makeTestRouter(roleUser, '/dns/zones')
@@ -198,7 +214,7 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
       w.unmount()
     }
 
-    // super_admin manages per-user zone grants with confirmation token
+    // super_admin manages & revokes per-user zone grants with confirmation token
     const router = await makeTestRouter(adminUser, '/dns/zones')
     vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
       if (path === '/api/v1/dns/zones') return { items: MOCK_DNS_ZONES, pagination: PAGE_META } as never
@@ -207,7 +223,7 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
       if (path === '/api/v1/dns/zones/{id}/grants') return MOCK_DNS_ZONE_GRANTS as never
       throw new Error(`Unexpected GET ${String(path)}`)
     })
-    vi.spyOn(apiClient, 'post').mockResolvedValue({ confirmation_token: 'ctok_grant_1' } as never)
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({ confirmation_token: 'ctok_grant_1' } as never)
     const putSpy = vi.spyOn(apiClient, 'put').mockResolvedValue({
       zone_id: 'zone_1',
       user_id: 'usr_member_1',
@@ -215,9 +231,12 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
       max_records: 8,
       allowed_operations: ['create', 'update', 'delete'],
     } as never)
+    const deleteSpy = vi.spyOn(apiClient, 'delete').mockResolvedValue({ deleted: true } as never)
 
     const wrapper = trackMount(DnsZonesView, router)
     await flushPromises()
+    expect(wrapper.find('.cp-table-card').exists()).toBe(true)
+
     await wrapper.find('[data-testid="manage-zone-grants-zone_1"]').trigger('click')
     await flushPromises()
 
@@ -237,10 +256,34 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
       )
     })
 
+    // Revoke grant triggers delete_dns_zone_grant confirmation token
+    await wrapper.find('[data-testid="revoke-zone-grant-usr_member_1"]').trigger('click')
+    await vi.waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/api/v1/auth/confirmations',
+        expect.objectContaining({
+          body: expect.objectContaining({ action: 'delete_dns_zone_grant' }),
+        }),
+      )
+      expect(deleteSpy).toHaveBeenCalledWith(
+        '/api/v1/dns/zones/{id}/grants/{user_id}',
+        expect.objectContaining({
+          confirmationToken: 'ctok_grant_1',
+          params: { path: { id: 'zone_1', user_id: 'usr_member_1' } },
+        }),
+      )
+    })
+
     wrapper.unmount()
   })
 
-  it('DnsBindingsView and DnsBindingDetailView render dual-stack A/AAAA statuses, conflict alerts, sync & resolution, and readonly DisabledActionHint', async () => {
+  it('DnsBindingsView and DnsBindingDetailView render side-by-side expected vs readback IP, copyable FQDN, conflict alerts, sync & resolution, and readonly DisabledActionHint', async () => {
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    })
+
     // readonly: sees bindings & conflict banner, all write buttons disabled with DisabledActionHint
     const roRouter = await makeTestRouter(readonlyUser, '/dns/bindings')
     vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
@@ -253,6 +296,7 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
     const roWrap = trackMount(DnsBindingsView, roRouter)
     await flushPromises()
     expect(roWrap.find('[data-testid="dns-conflicts-warning-banner"]').exists()).toBe(true)
+    expect(roWrap.find('[data-testid="dns-binding-row-bind_1"]').text()).toContain('203.0.113.10')
     expect(
       (roWrap.find('[data-testid="open-create-dns-binding-btn"]').element as HTMLButtonElement).disabled,
     ).toBe(true)
@@ -307,9 +351,9 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
     })
     mWrap.unmount()
 
-    // Detail view conflict inspection & resolution
+    // Detail view: back row, copyable FQDN, side-by-side expected vs readback IP, refresh & conflict resolution
     const detailRouter = await makeTestRouter(memberUser, '/dns/bindings/bind_2')
-    vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
       if (path === '/api/v1/dns/bindings/{id}') return MOCK_DNS_BINDINGS[1]! as never
       if (path === '/api/v1/dns/bindings/{id}/diff') return MOCK_DNS_DIFF_CONFLICT as never
       throw new Error(`Unexpected GET ${String(path)}`)
@@ -317,9 +361,24 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
 
     const dWrap = trackMount(DnsBindingDetailView, detailRouter)
     await flushPromises()
+    expect(dWrap.find('[data-testid="back-to-bindings-link"]').exists()).toBe(true)
+    expect(dWrap.find('[data-testid="detail-fqdn-text"]').text()).toBe('conflict.sg.edge.example.com')
+    await dWrap.find('[data-testid="copy-detail-fqdn-btn"]').trigger('click')
+    expect(writeTextMock).toHaveBeenCalledWith('conflict.sg.edge.example.com')
+
     expect(dWrap.find('[data-testid="dns-detail-conflict-alert"]').text()).toContain('198.51.100.88')
+    expect(dWrap.find('[data-testid="dns-side-by-side-diff"]').exists()).toBe(true)
+    expect(dWrap.find('[data-testid="diff-compare-card-A"]').text()).toContain('203.0.113.10')
+    expect(dWrap.find('[data-testid="diff-compare-card-A"]').text()).toContain('198.51.100.88')
     expect(dWrap.find('[data-testid="diff-record-row-A"]').exists()).toBe(true)
     expect(dWrap.find('[data-testid="diff-record-row-AAAA"]').exists()).toBe(true)
+
+    // Refresh verification button triggers re-fetch of binding + diff
+    await dWrap.find('[data-testid="refresh-diff-btn"]').trigger('click')
+    await flushPromises()
+    expect(getSpy).toHaveBeenCalledWith('/api/v1/dns/bindings/{id}/diff', {
+      params: { path: { id: 'bind_2' } },
+    })
 
     await dWrap.find('[data-testid="conflict-resolution-select"]').setValue('mark_succeeded')
     await dWrap.find('[data-testid="conflict-note-input"]').setValue('已核实并覆盖旧主机记录')
@@ -379,6 +438,97 @@ describe('DNS Integrations Views (Providers, Zones/Grants, Bindings, Diff/Confli
         }),
       )
     })
+
+    wrapper.unmount()
+  })
+
+  it('DnsBindingDetailView clears stale state immediately and ignores out-of-order responses when switching binding routes (D-03)', async () => {
+    const router = await makeTestRouter(memberUser, '/dns/bindings/bind_2')
+
+    const bind1Diff = {
+      binding_id: 'bind_1',
+      fqdn: 'node1.sg.edge.example.com',
+      has_conflict: false,
+      conflict_reason: null,
+      records: [
+        {
+          record_type: 'A' as const,
+          expected_values: ['203.0.113.10'],
+          remote_values: ['203.0.113.10'],
+          in_sync: true,
+          api_readback_ok: true,
+          dns_propagated: true,
+        },
+      ],
+    }
+
+    let resolveDeferredBind2!: (val: unknown) => void
+    let resolveDeferredBind1!: (val: unknown) => void
+    let bind2DiffCalls = 0
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path, opts) => {
+      const id = (opts as { params?: { path?: { id?: string } } } | undefined)?.params?.path?.id
+      if (path === '/api/v1/dns/bindings/{id}') {
+        if (id === 'bind_1') {
+          return new Promise((resolve) => {
+            resolveDeferredBind1 = resolve
+          }) as never
+        }
+        return MOCK_DNS_BINDINGS[1]! as never
+      }
+      if (path === '/api/v1/dns/bindings/{id}/diff') {
+        if (id === 'bind_1') return bind1Diff as never
+        bind2DiffCalls += 1
+        if (bind2DiffCalls >= 2) {
+          // Second bind_2 diff call stays pending to simulate slow stale response
+          return new Promise((resolve) => {
+            resolveDeferredBind2 = resolve
+          }) as never
+        }
+        return MOCK_DNS_DIFF_CONFLICT as never
+      }
+      throw new Error(`Unexpected GET ${String(path)}`)
+    })
+
+    vi.spyOn(apiClient, 'post').mockResolvedValue({
+      status: 'queued',
+      status_url: '/api/v1/jobs/job_sync_2',
+      job_id: 'job_sync_2',
+    } as never)
+
+    const wrapper = trackMount(DnsBindingDetailView, router)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="detail-fqdn-text"]').text()).toBe('conflict.sg.edge.example.com')
+    expect(wrapper.find('[data-testid="dns-detail-conflict-alert"]').exists()).toBe(true)
+
+    // Populate notice on bind_2, then start a slow refresh on bind_2
+    await wrapper.find('[data-testid="detail-sync-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="dns-detail-notice"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="refresh-diff-btn"]').trigger('click')
+
+    // Navigate directly to bind_1 while bind_2 refresh is still pending
+    await router.push('/dns/bindings/bind_1')
+    await flushPromises()
+
+    // Stale bind_2 data, conflict alert, and notice must be cleared immediately while bind_1 loads
+    expect(wrapper.find('[data-testid="dns-detail-loading"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="detail-fqdn-text"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="dns-detail-conflict-alert"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="dns-detail-notice"]').exists()).toBe(false)
+
+    // Resolve bind_1 first
+    resolveDeferredBind1(MOCK_DNS_BINDINGS[0]!)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="detail-fqdn-text"]').text()).toBe('node1.sg.edge.example.com')
+    expect(wrapper.find('[data-testid="dns-detail-conflict-alert"]').exists()).toBe(false)
+
+    // Now resolve the stale in-flight bind_2 response -> must be ignored!
+    resolveDeferredBind2(MOCK_DNS_DIFF_CONFLICT)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="detail-fqdn-text"]').text()).toBe('node1.sg.edge.example.com')
+    expect(wrapper.find('[data-testid="dns-detail-conflict-alert"]').exists()).toBe(false)
 
     wrapper.unmount()
   })

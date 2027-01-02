@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
-import { announceStatus, useAuthStore } from '@/shell/authStore'
+import CpIcon from '@/components/CpIcon.vue'
+import { announceStatus, markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import IntegrationsModal from '../components/IntegrationsModal.vue'
 import NotificationsNavTabs from '../components/NotificationsNavTabs.vue'
 import { acquireConfirmationToken, integrationsApi } from '../api'
@@ -24,9 +26,10 @@ const isAdmin = computed(() => auth.isSuperAdmin.value)
 const canWrite = computed(() => !auth.isReadonly.value)
 
 const loading = ref(true)
-const updatedAt = ref<string | null>(null)
+const refreshing = ref(false)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
+let loadSeq = 0
 
 const channels = ref<ApiSchemas['NotificationChannel'][]>([])
 const kindFilter = ref<'' | NotificationChannelKind>('')
@@ -58,6 +61,22 @@ const filteredChannels = computed(() => {
   return channels.value.filter((c) => c.kind === kindFilter.value)
 })
 
+const kindCounts = computed(() => {
+  const counts: Record<NotificationChannelKind, number> = {
+    telegram: 0,
+    bark: 0,
+    email: 0,
+    discord: 0,
+    custom_webhook: 0,
+  }
+  for (const ch of channels.value) {
+    if (ch.kind in counts) {
+      counts[ch.kind] += 1
+    }
+  }
+  return counts
+})
+
 function resetConfigInputs(kind: NotificationChannelKind, isEdit = false) {
   for (const key of Object.keys(configInputs)) {
     delete configInputs[key]
@@ -73,16 +92,16 @@ function handleKindChange(kind: NotificationChannelKind) {
   resetConfigInputs(kind, modalMode.value === 'edit')
 }
 
-function openCreateModal() {
+function openCreateModal(initialKind: NotificationChannelKind = 'telegram') {
   if (!canWrite.value) return
   modalMode.value = 'create'
   editingChannel.value = null
   form.name = ''
-  form.kind = 'telegram'
+  form.kind = initialKind
   form.enabled = true
   form.is_system_fault_recipient = false
   formError.value = ''
-  resetConfigInputs('telegram', false)
+  resetConfigInputs(initialKind, false)
   modalOpen.value = true
 }
 
@@ -100,8 +119,20 @@ function openEditModal(ch: ApiSchemas['NotificationChannel']) {
   modalOpen.value = true
 }
 
-async function loadChannels() {
-  loading.value = true
+function closeChannelModal() {
+  modalOpen.value = false
+  editingChannel.value = null
+  formError.value = ''
+  resetConfigInputs(form.kind, true)
+}
+
+async function loadChannels(isRefresh = false) {
+  const seq = ++loadSeq
+  if (isRefresh && channels.value.length > 0) {
+    refreshing.value = true
+  } else {
+    loading.value = true
+  }
   localError.value = null
   try {
     const res = await integrationsApi.listNotificationChannels({
@@ -109,12 +140,17 @@ async function loadChannels() {
       sort_by: 'created_at',
       sort_dir: 'desc',
     })
+    if (seq !== loadSeq) return
     channels.value = res.items
-    updatedAt.value = new Date().toISOString()
+    markDataFresh()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -144,10 +180,15 @@ async function handleSaveChannel() {
       }
       config[field.key] = n
     } else if (field.key === 'to_addresses') {
-      config[field.key] = raw
+      const addrs = raw
         .split(/[\s,]+/)
         .map((s) => s.trim())
         .filter(Boolean)
+      if (addrs.length === 0) {
+        formError.value = '请至少填写一个有效的收件人邮箱'
+        return
+      }
+      config[field.key] = addrs
     } else {
       config[field.key] = raw
     }
@@ -183,8 +224,9 @@ async function handleSaveChannel() {
       channels.value = [created, ...channels.value]
       notice.value = `已新增通知渠道「${created.name}」。`
     }
+    markDataFresh()
     announceStatus(notice.value, 'polite')
-    modalOpen.value = false
+    closeChannelModal()
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
@@ -240,29 +282,34 @@ async function confirmDeleteChannel() {
 }
 
 onMounted(() => {
-  void loadChannels()
+  void loadChannels(false)
+})
+
+onBeforeUnmount(() => {
+  resetConfigInputs(form.kind, true)
 })
 </script>
 
 <template>
-  <section class="cp-int-page" data-testid="notifications-channels-view">
-    <header class="cp-int-header">
-      <div class="cp-int-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="渠道配置刷新" />
-        <h1>通知渠道配置</h1>
-        <p class="cp-int-subtitle">
-          配置 Telegram、Bark、Mail SMTP、Discord 与自定义通知 Webhook；支持即时测试发送与管理员系统故障接收人标记。
-        </p>
-      </div>
-      <div class="cp-int-actions">
+  <section class="cp-page" data-testid="notifications-channels-view">
+    <PageHeader
+      title="通知渠道配置"
+      :count="filteredChannels.length"
+      :count-label="`共 ${filteredChannels.length} 个通知渠道`"
+      subtitle="配置 Telegram、Bark、Mail SMTP、Discord 与自定义通知 Webhook；支持即时测试发送与管理员系统故障接收人标记。"
+      show-bell-link
+    >
+      <template #actions>
         <button
           type="button"
           class="cp-btn"
           data-testid="refresh-channels-btn"
-          :disabled="loading"
-          @click="loadChannels"
+          :disabled="loading || refreshing"
+          :aria-busy="refreshing"
+          @click="loadChannels(true)"
         >
-          ↻ 刷新
+          <CpIcon name="refresh" :size="16" />
+          <span>{{ refreshing ? '刷新中…' : '刷新' }}</span>
         </button>
         <DisabledActionHint
           id="create-channel-hint"
@@ -272,23 +319,26 @@ onMounted(() => {
           <template #default="{ describedBy, title, disabled }">
             <button
               type="button"
-              class="cp-btn cp-btn-primary"
+              class="cp-btn cp-btn-hero cp-btn-primary"
               data-testid="open-create-channel-btn"
               :disabled="disabled"
               :aria-describedby="describedBy"
               :title="title"
-              @click="openCreateModal"
+              @click="openCreateModal(kindFilter || 'telegram')"
             >
-              + 新增通知渠道
+              <CpIcon name="plus" :size="18" />
+              <span>新增通知渠道</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
 
-    <NotificationsNavTabs />
+      <template #below>
+        <NotificationsNavTabs />
+      </template>
+    </PageHeader>
 
-    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadChannels" />
+    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadChannels(true)" />
 
     <div v-if="notice" class="cp-notice-box cp-notice-success" role="status" aria-live="polite" data-testid="channels-notice">
       {{ notice }}
@@ -303,180 +353,198 @@ onMounted(() => {
       <strong>最近测试投递回执：</strong>
       <span>状态 {{ DELIVERY_STATUS_META[latestTestReceipt.status].label }}</span>
       <span v-if="latestTestReceipt.receipt_id"> · 回执 ID <code>{{ latestTestReceipt.receipt_id }}</code></span>
-      <span> · 尝试次数 {{ latestTestReceipt.attempt_count }}</span>
+      <span class="cp-num"> · 尝试次数 {{ latestTestReceipt.attempt_count }}</span>
       <span v-if="latestTestReceipt.last_error"> · 错误：{{ latestTestReceipt.last_error }}</span>
     </div>
 
-    <div class="cp-card">
-      <div class="cp-filter-bar">
-        <div class="cp-filter-item">
-          <label for="channel-kind-filter">按渠道类型筛选</label>
-          <select id="channel-kind-filter" v-model="kindFilter" class="cp-select" data-testid="channel-kind-filter">
-            <option value="">全部 5 种渠道</option>
-            <option v-for="k in NOTIFICATION_CHANNEL_KINDS" :key="k" :value="k">
-              {{ NOTIFICATION_CHANNEL_META[k].label }}
-            </option>
-          </select>
-        </div>
-        <div class="cp-chip-list" aria-label="支持的通知渠道">
-          <span v-for="k in NOTIFICATION_CHANNEL_KINDS" :key="k" class="cp-badge">
-            {{ NOTIFICATION_CHANNEL_META[k].shortLabel }}
-          </span>
-        </div>
+    <div class="cp-int-toolbar">
+      <div class="cp-filter-pills" role="group" aria-label="按通知渠道类型筛选">
+        <button
+          type="button"
+          class="cp-filter-pill"
+          :class="{ 'is-active': kindFilter === '' }"
+          :aria-pressed="kindFilter === ''"
+          @click="kindFilter = ''"
+        >
+          <span>全部渠道</span>
+          <span class="cp-num">{{ channels.length }}</span>
+        </button>
+        <button
+          v-for="k in NOTIFICATION_CHANNEL_KINDS"
+          :key="k"
+          type="button"
+          class="cp-filter-pill"
+          :class="{ 'is-active': kindFilter === k }"
+          :aria-pressed="kindFilter === k"
+          :data-testid="`channel-pill-${k}`"
+          @click="kindFilter = kindFilter === k ? '' : k"
+        >
+          <span>{{ NOTIFICATION_CHANNEL_META[k].shortLabel }}</span>
+          <span class="cp-num">{{ kindCounts[k] }}</span>
+        </button>
+      </div>
+
+      <div class="cp-int-filter-select-wrap">
+        <label for="channel-kind-filter" class="sr-only">按渠道类型筛选</label>
+        <select id="channel-kind-filter" v-model="kindFilter" class="cp-select" data-testid="channel-kind-filter">
+          <option value="">全部 5 种渠道</option>
+          <option v-for="k in NOTIFICATION_CHANNEL_KINDS" :key="k" :value="k">
+            {{ NOTIFICATION_CHANNEL_META[k].label }}
+          </option>
+        </select>
       </div>
     </div>
 
-    <div v-if="loading" class="cp-card" aria-busy="true" data-testid="channels-loading">
-      <div class="cp-skeleton-line" style="width: 45%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 90%" />
+    <div v-if="loading" class="cp-skeleton-grid" aria-busy="true" data-testid="channels-loading">
+      <div v-for="idx in 3" :key="idx" class="cp-skeleton-card">
+        <div class="cp-skeleton-line" style="width: 48%" />
+        <div class="cp-skeleton-line" style="width: 85%" />
+        <div class="cp-skeleton-line" style="width: 66%" />
+      </div>
     </div>
 
-    <div v-else-if="filteredChannels.length === 0" class="cp-card cp-empty-state" data-testid="channels-empty">
-      <p>暂无已配置的通知渠道。</p>
-      <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="openCreateModal">
-        配置首个通知渠道
-      </button>
-    </div>
+    <EmptyState
+      v-else-if="filteredChannels.length === 0"
+      icon="notifications"
+      :title="kindFilter ? `暂无「${NOTIFICATION_CHANNEL_META[kindFilter].label}」渠道` : '暂无已配置的通知渠道'"
+      :description="kindFilter ? '可切换筛选查看其他渠道类型，或直接新增该类型通知渠道。' : '支持 Telegram、Bark、Mail SMTP、Discord 与自定义 Webhook。'"
+      data-testid="channels-empty"
+    >
+      <template #actions>
+        <button v-if="kindFilter" type="button" class="cp-btn" @click="kindFilter = ''">
+          查看全部渠道
+        </button>
+        <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="openCreateModal(kindFilter || 'telegram')">
+          配置首个通知渠道
+        </button>
+      </template>
+    </EmptyState>
 
-    <template v-else>
-      <div class="cp-card cp-table-wrap">
-        <table class="cp-table" aria-label="通知渠道列表">
-          <thead>
-            <tr>
-              <th>渠道名称</th>
-              <th>类型</th>
-              <th>脱敏目标</th>
-              <th>角色与状态</th>
-              <th>最近测试</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="ch in filteredChannels" :key="ch.id" :data-testid="`channel-row-${ch.id}`">
-              <td>
-                <strong>{{ ch.name }}</strong>
-                <div class="cp-field-help">ID: <code>{{ ch.id }}</code></div>
-              </td>
-              <td>
+    <div v-else class="cp-grid-cards" data-testid="channels-grid" aria-label="通知渠道卡片列表">
+      <article
+        v-for="ch in filteredChannels"
+        :key="ch.id"
+        class="cp-card cp-int-entity-card"
+        :data-testid="`channel-row-${ch.id}`"
+      >
+        <div class="cp-int-card-head">
+          <div class="cp-int-card-identity">
+            <span class="cp-int-card-icon" aria-hidden="true">
+              <CpIcon :name="ch.kind === 'custom_webhook' ? 'bolt' : 'notifications'" :size="20" />
+            </span>
+            <div class="cp-int-card-title-wrap">
+              <h2 class="cp-int-card-title">{{ ch.name }}</h2>
+              <div class="cp-int-card-meta">
                 <span class="cp-badge cp-badge-primary">{{ NOTIFICATION_CHANNEL_META[ch.kind]?.label ?? ch.kind }}</span>
-              </td>
-              <td>
-                <code :data-testid="`channel-masked-target-${ch.id}`">{{ maskSecretDisplay(ch.masked_target) }}</code>
-              </td>
-              <td>
-                <div class="cp-chip-list">
-                  <span :class="ch.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
-                    {{ ch.enabled ? '✓ 已启用' : '已停用' }}
-                  </span>
-                  <span v-if="ch.is_system_fault_recipient" class="cp-badge cp-badge-warning">
-                    ★ 系统故障接收人
-                  </span>
-                </div>
-              </td>
-              <td>
-                <span v-if="ch.last_test_ok === true" class="cp-badge cp-badge-success">✓ 发送成功</span>
-                <span v-else-if="ch.last_test_ok === false" class="cp-badge cp-badge-danger">✕ 发送失败</span>
-                <span v-else class="cp-badge">未测试</span>
-                <div class="cp-field-help">{{ formatUtcDateTime(ch.last_tested_at) }}</div>
-              </td>
-              <td>
-                <div class="cp-row-actions">
-                  <DisabledActionHint
-                    :id="`test-channel-hint-${ch.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-primary"
-                        :data-testid="`test-channel-${ch.id}`"
-                        :disabled="disabled || testingId === ch.id"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="handleTestChannel(ch)"
-                      >
-                        {{ testingId === ch.id ? '发送中…' : '测试发送' }}
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                  <DisabledActionHint
-                    :id="`edit-channel-hint-${ch.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`edit-channel-${ch.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="openEditModal(ch)"
-                      >
-                        编辑
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                  <DisabledActionHint
-                    :id="`delete-channel-hint-${ch.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-danger"
-                        :data-testid="`delete-channel-${ch.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="deleteTarget = ch"
-                      >
-                        删除
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+                <span :class="ch.enabled ? 'cp-badge cp-badge-success' : 'cp-badge'">
+                  <span class="cp-status-dot" :class="ch.enabled ? 'cp-status-dot--success' : 'cp-status-dot--neutral'" />
+                  {{ ch.enabled ? '已启用' : '已停用' }}
+                </span>
+                <span v-if="ch.is_system_fault_recipient" class="cp-badge cp-badge-warning">
+                  ★ 系统故障接收人
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
 
-      <div class="cp-mobile-cards" aria-label="通知渠道卡片列表">
-        <article v-for="ch in filteredChannels" :key="`m-${ch.id}`" class="cp-mobile-card">
-          <div class="cp-mobile-card-row">
-            <strong>{{ ch.name }}</strong>
-            <span class="cp-badge cp-badge-primary">{{ NOTIFICATION_CHANNEL_META[ch.kind]?.shortLabel ?? ch.kind }}</span>
+        <p class="cp-field-help cp-int-card-desc">
+          {{ NOTIFICATION_CHANNEL_META[ch.kind]?.description }}
+        </p>
+
+        <div class="cp-int-card-panel">
+          <div class="cp-int-kv-row">
+            <span class="cp-int-kv-label">渠道 ID</span>
+            <code class="cp-int-breakable">{{ ch.id }}</code>
           </div>
-          <div class="cp-mobile-card-row">
-            <span>脱敏目标</span>
-            <code>{{ maskSecretDisplay(ch.masked_target) }}</code>
+          <div class="cp-int-kv-row">
+            <span class="cp-int-kv-label">脱敏目标</span>
+            <code class="cp-int-breakable" :data-testid="`channel-masked-target-${ch.id}`">
+              {{ maskSecretDisplay(ch.masked_target) }}
+            </code>
           </div>
-          <div class="cp-row-actions">
-            <button
-              type="button"
-              class="cp-btn cp-btn-sm cp-btn-primary"
-              :disabled="!canWrite || testingId === ch.id"
-              @click="handleTestChannel(ch)"
-            >
-              测试发送
-            </button>
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="!canWrite" @click="openEditModal(ch)">
-              编辑
-            </button>
+          <div class="cp-int-kv-row">
+            <span class="cp-int-kv-label">最近测试</span>
+            <div class="cp-int-test-status">
+              <span v-if="ch.last_test_ok === true" class="cp-badge cp-badge-success">✓ 发送成功</span>
+              <span v-else-if="ch.last_test_ok === false" class="cp-badge cp-badge-danger">✕ 发送失败</span>
+              <span v-else class="cp-badge">未测试</span>
+              <span class="cp-field-help cp-num">{{ formatUtcDateTime(ch.last_tested_at) }}</span>
+            </div>
           </div>
-        </article>
-      </div>
-    </template>
+        </div>
+
+        <div class="cp-int-card-footer">
+          <DisabledActionHint
+            :id="`test-channel-hint-${ch.id}`"
+            :disabled="!canWrite"
+            reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+          >
+            <template #default="{ describedBy, title, disabled }">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm cp-btn-primary"
+                :data-testid="`test-channel-${ch.id}`"
+                :disabled="disabled || testingId === ch.id"
+                :aria-busy="testingId === ch.id"
+                :aria-describedby="describedBy"
+                :title="title"
+                @click="handleTestChannel(ch)"
+              >
+                <CpIcon name="bolt" :size="15" />
+                <span>{{ testingId === ch.id ? '发送中…' : '测试发送' }}</span>
+              </button>
+            </template>
+          </DisabledActionHint>
+          <DisabledActionHint
+            :id="`edit-channel-hint-${ch.id}`"
+            :disabled="!canWrite"
+            reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+          >
+            <template #default="{ describedBy, title, disabled }">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm"
+                :data-testid="`edit-channel-${ch.id}`"
+                :disabled="disabled"
+                :aria-describedby="describedBy"
+                :title="title"
+                @click="openEditModal(ch)"
+              >
+                <CpIcon name="edit" :size="15" />
+                <span>编辑</span>
+              </button>
+            </template>
+          </DisabledActionHint>
+          <DisabledActionHint
+            :id="`delete-channel-hint-${ch.id}`"
+            :disabled="!canWrite"
+            reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+          >
+            <template #default="{ describedBy, title, disabled }">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm cp-btn-danger"
+                :data-testid="`delete-channel-${ch.id}`"
+                :disabled="disabled"
+                :aria-describedby="describedBy"
+                :title="title"
+                @click="deleteTarget = ch"
+              >
+                <CpIcon name="trash" :size="15" />
+                <span>删除</span>
+              </button>
+            </template>
+          </DisabledActionHint>
+        </div>
+      </article>
+    </div>
 
     <IntegrationsModal
       :open="modalOpen"
       :title="modalMode === 'create' ? '新增通知渠道' : `编辑通知渠道：${editingChannel?.name ?? ''}`"
       wide
-      @close="modalOpen = false"
+      @close="closeChannelModal"
     >
       <form class="cp-form-stack" @submit.prevent="handleSaveChannel">
         <div class="cp-grid-2">
@@ -562,10 +630,10 @@ onMounted(() => {
           </label>
         </div>
 
-        <p v-if="formError" class="cp-field-error" role="alert">{{ formError }}</p>
+        <p v-if="formError" class="cp-field-error" role="alert" data-testid="channel-form-error">{{ formError }}</p>
 
         <div class="cp-row-actions" style="justify-content: flex-end">
-          <button type="button" class="cp-btn" @click="modalOpen = false">取消</button>
+          <button type="button" class="cp-btn" @click="closeChannelModal">取消</button>
           <button type="submit" class="cp-btn cp-btn-primary" :disabled="modalBusy" data-testid="channel-submit-btn">
             {{ modalBusy ? '保存中…' : '保存渠道配置' }}
           </button>
@@ -587,3 +655,119 @@ onMounted(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.cp-int-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cp-int-filter-select-wrap {
+  min-width: 220px;
+}
+
+.cp-int-entity-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cp-int-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cp-int-card-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cp-int-card-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: var(--cp-primary-bg);
+  color: var(--cp-primary-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cp-int-card-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cp-int-card-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 700;
+  color: var(--cp-text);
+  overflow-wrap: anywhere;
+}
+
+.cp-int-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cp-int-card-desc {
+  margin: 0;
+}
+
+.cp-int-card-panel {
+  background: var(--cp-surface-muted);
+  border-radius: var(--cp-radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-int-kv-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 13px;
+}
+
+.cp-int-kv-label {
+  color: var(--cp-text-muted);
+  font-weight: 500;
+}
+
+.cp-int-breakable {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.cp-int-test-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cp-int-card-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--cp-border);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+</style>

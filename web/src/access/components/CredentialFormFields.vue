@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import {
   copyToClipboard,
   DEFAULT_IAM_POLICY_TEMPLATES,
@@ -42,6 +43,7 @@ const emit = defineEmits<{
   'update:modelValue': [value: CredentialDraft]
 }>()
 
+const showSecret = ref(false)
 const showPolicyGuide = ref(false)
 const activePolicyTab = ref<'readonly' | 'operator' | 'destroy_scoped' | 'trust' | 'table'>('readonly')
 const copiedKey = ref('')
@@ -71,7 +73,7 @@ async function handleCopyJson(label: string, text: string) {
   copiedKey.value = label
   setTimeout(() => {
     if (copiedKey.value === label) copiedKey.value = ''
-  }, 2000)
+  }, 1500)
 }
 </script>
 
@@ -79,13 +81,13 @@ async function handleCopyJson(label: string, text: string) {
   <div class="cp-form-stack">
     <div class="cp-field-group">
       <label>凭据接入模式</label>
-      <div class="cp-tabs" role="tablist" aria-label="AWS 凭据接入方式">
+      <div class="cp-segmented cp-cred-mode-switch" role="tablist" aria-label="AWS 凭据接入方式">
         <button
           type="button"
           role="tab"
           :aria-selected="modelValue.kind === 'access_key'"
-          class="cp-tab-btn"
-          :class="{ active: modelValue.kind === 'access_key' }"
+          class="cp-segmented-btn"
+          :class="{ 'is-active': modelValue.kind === 'access_key', active: modelValue.kind === 'access_key' }"
           data-testid="cred-mode-access-key"
           @click="patch({ kind: 'access_key' })"
         >
@@ -95,8 +97,8 @@ async function handleCopyJson(label: string, text: string) {
           type="button"
           role="tab"
           :aria-selected="modelValue.kind === 'assume_role'"
-          class="cp-tab-btn"
-          :class="{ active: modelValue.kind === 'assume_role' }"
+          class="cp-segmented-btn"
+          :class="{ 'is-active': modelValue.kind === 'assume_role', active: modelValue.kind === 'assume_role' }"
           data-testid="cred-mode-assume-role"
           @click="patch({ kind: 'assume_role' })"
         >
@@ -124,7 +126,7 @@ async function handleCopyJson(label: string, text: string) {
           <input
             :id="`${idPrefix}-ak`"
             type="text"
-            class="cp-input"
+            class="cp-input cp-mono"
             autocomplete="off"
             :value="modelValue.access_key_id"
             placeholder="AKIA..."
@@ -134,16 +136,28 @@ async function handleCopyJson(label: string, text: string) {
         </div>
         <div class="cp-field-group">
           <label :for="`${idPrefix}-sk`">Secret Access Key *</label>
-          <input
-            :id="`${idPrefix}-sk`"
-            type="password"
-            class="cp-input"
-            autocomplete="new-password"
-            :value="modelValue.secret_access_key"
-            placeholder="保存后将以 AES-256-GCM 加密存储"
-            required
-            @input="patch({ secret_access_key: ($event.target as HTMLInputElement).value })"
-          />
+          <div class="cp-cred-secret-wrap">
+            <input
+              :id="`${idPrefix}-sk`"
+              :type="showSecret ? 'text' : 'password'"
+              class="cp-input cp-mono cp-cred-secret-input"
+              autocomplete="new-password"
+              :value="modelValue.secret_access_key"
+              placeholder="保存后将以 AES-256-GCM 加密存储"
+              required
+              @input="patch({ secret_access_key: ($event.target as HTMLInputElement).value })"
+            />
+            <button
+              type="button"
+              class="cp-cred-eye-btn"
+              :aria-label="showSecret ? '隐藏 Secret Access Key' : '显示 Secret Access Key'"
+              :aria-pressed="showSecret"
+              :data-testid="`${idPrefix}-sk-toggle`"
+              @click="showSecret = !showSecret"
+            >
+              <CpIcon :name="showSecret ? 'close' : 'eye'" :size="18" />
+            </button>
+          </div>
         </div>
       </div>
       <p class="cp-field-help">
@@ -153,12 +167,12 @@ async function handleCopyJson(label: string, text: string) {
 
     <template v-else>
       <div class="cp-grid-2" data-testid="assume-role-fields">
-        <div class="cp-field-group">
+        <div class="cp-field-group cp-cred-full-span">
           <label :for="`${idPrefix}-role-arn`">目标 Role ARN *</label>
           <input
             :id="`${idPrefix}-role-arn`"
             type="text"
-            class="cp-input"
+            class="cp-input cp-mono"
             :value="modelValue.role_arn"
             placeholder="arn:aws:iam::123456789012:role/cloudpilot-controller"
             required
@@ -198,7 +212,7 @@ async function handleCopyJson(label: string, text: string) {
           <input
             :id="`${idPrefix}-external-id`"
             type="text"
-            class="cp-input"
+            class="cp-input cp-mono"
             :value="modelValue.external_id"
             placeholder="例如：cp-ext-2026-prod"
             @input="patch({ external_id: ($event.target as HTMLInputElement).value })"
@@ -215,23 +229,23 @@ async function handleCopyJson(label: string, text: string) {
             @input="patch({ session_name: ($event.target as HTMLInputElement).value })"
           />
         </div>
+        <div class="cp-field-group">
+          <label :for="`${idPrefix}-ttl`">STS 临时会话有效期（900–3600 秒）</label>
+          <input
+            :id="`${idPrefix}-ttl`"
+            type="number"
+            min="900"
+            max="3600"
+            step="60"
+            class="cp-input cp-num"
+            :value="modelValue.session_duration_seconds"
+            @input="patch({ session_duration_seconds: Number(($event.target as HTMLInputElement).value) || 3600 })"
+          />
+        </div>
       </div>
-      <div class="cp-field-group">
-        <label :for="`${idPrefix}-ttl`">STS 临时会话有效期（900–3600 秒）</label>
-        <input
-          :id="`${idPrefix}-ttl`"
-          type="number"
-          min="900"
-          max="3600"
-          step="60"
-          class="cp-input"
-          :value="modelValue.session_duration_seconds"
-          @input="patch({ session_duration_seconds: Number(($event.target as HTMLInputElement).value) || 3600 })"
-        />
-        <p class="cp-field-help">
-          临时凭证仅保存在内存，到期前合并刷新；若 AssumeRole 失败绝不回退到权限更大的源身份。
-        </p>
-      </div>
+      <p class="cp-field-help">
+        临时凭证仅保存在内存，到期前合并刷新；若 AssumeRole 失败绝不回退到权限更大的源身份。
+      </p>
     </template>
 
     <div class="cp-notice-box cp-notice-primary">
@@ -248,43 +262,53 @@ async function handleCopyJson(label: string, text: string) {
       </div>
 
       <div v-if="showPolicyGuide" style="margin-top: 12px;" data-testid="iam-policy-viewer">
-        <div class="cp-tabs" role="tablist" aria-label="IAM 策略模板">
+        <div class="cp-tabs-underline" role="tablist" aria-label="IAM 策略模板">
           <button
             type="button"
-            class="cp-tab-btn"
-            :class="{ active: activePolicyTab === 'readonly' }"
+            role="tab"
+            :aria-selected="activePolicyTab === 'readonly'"
+            class="cp-tab-underline"
+            :class="{ 'is-active': activePolicyTab === 'readonly' }"
             @click="activePolicyTab = 'readonly'"
           >
             只读发现 JSON
           </button>
           <button
             type="button"
-            class="cp-tab-btn"
-            :class="{ active: activePolicyTab === 'operator' }"
+            role="tab"
+            :aria-selected="activePolicyTab === 'operator'"
+            class="cp-tab-underline"
+            :class="{ 'is-active': activePolicyTab === 'operator' }"
             @click="activePolicyTab = 'operator'"
           >
             创建/运维 JSON
           </button>
           <button
             type="button"
-            class="cp-tab-btn"
-            :class="{ active: activePolicyTab === 'destroy_scoped' }"
+            role="tab"
+            :aria-selected="activePolicyTab === 'destroy_scoped'"
+            class="cp-tab-underline"
+            :class="{ 'is-active': activePolicyTab === 'destroy_scoped' }"
             @click="activePolicyTab = 'destroy_scoped'"
           >
             受限自动销毁 JSON
           </button>
           <button
             type="button"
-            class="cp-tab-btn"
-            :class="{ active: activePolicyTab === 'trust' }"
+            role="tab"
+            :aria-selected="activePolicyTab === 'trust'"
+            class="cp-tab-underline"
+            :class="{ 'is-active': activePolicyTab === 'trust' }"
             @click="activePolicyTab = 'trust'"
           >
             STS Trust Policy
           </button>
           <button
             type="button"
-            class="cp-tab-btn"
-            :class="{ active: activePolicyTab === 'table' }"
+            role="tab"
+            :aria-selected="activePolicyTab === 'table'"
+            class="cp-tab-underline"
+            :class="{ 'is-active': activePolicyTab === 'table' }"
             @click="activePolicyTab = 'table'"
           >
             动作与拒绝行为表
@@ -299,35 +323,102 @@ async function handleCopyJson(label: string, text: string) {
               data-testid="copy-iam-json-btn"
               @click="handleCopyJson(activePolicyTab, activeJson)"
             >
-              {{ copiedKey === activePolicyTab ? '已复制 ✓' : '复制策略 JSON' }}
+              <CpIcon :name="copiedKey === activePolicyTab ? 'check' : 'copy'" :size="14" />
+              <span>{{ copiedKey === activePolicyTab ? '已复制' : '复制策略 JSON' }}</span>
             </button>
           </div>
           <pre class="cp-code-box" data-testid="iam-policy-json-code">{{ activeJson }}</pre>
         </div>
 
-        <div v-else style="margin-top: 10px;" class="cp-table-wrap">
-          <table class="cp-table">
-            <thead>
-              <tr>
-                <th>动作</th>
-                <th>API</th>
-                <th>资源类型</th>
-                <th>IAM 权限</th>
-                <th>拒绝时行为</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in IAM_ACTION_REFERENCE_TABLE" :key="row.apiName">
-                <td>{{ row.action }}</td>
-                <td><code>{{ row.apiName }}</code></td>
-                <td>{{ row.resourceType }}</td>
-                <td><code>{{ row.iamPermission }}</code></td>
-                <td>{{ row.denyBehavior }}</td>
-              </tr>
-            </tbody>
-          </table>
+        <div v-else style="margin-top: 10px;" class="cp-form-stack" data-testid="iam-action-reference-panel">
+          <div class="cp-table-card">
+            <div class="cp-table-wrap">
+              <table class="cp-table">
+                <thead>
+                  <tr>
+                    <th>动作</th>
+                    <th>API</th>
+                    <th>资源类型</th>
+                    <th>IAM 权限</th>
+                    <th>拒绝时行为</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in IAM_ACTION_REFERENCE_TABLE" :key="row.apiName">
+                    <td>{{ row.action }}</td>
+                    <td><code>{{ row.apiName }}</code></td>
+                    <td>{{ row.resourceType }}</td>
+                    <td><code>{{ row.iamPermission }}</code></td>
+                    <td>{{ row.denyBehavior }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="cp-mobile-cards" data-testid="iam-action-reference-mobile-cards">
+            <div v-for="row in IAM_ACTION_REFERENCE_TABLE" :key="`m:${row.apiName}`" class="cp-mobile-card">
+              <div class="cp-mobile-card-row">
+                <strong>{{ row.action }}</strong>
+                <span class="cp-badge">{{ row.resourceType }}</span>
+              </div>
+              <div class="cp-field-help">
+                API：<code class="cp-mono">{{ row.apiName }}</code>
+              </div>
+              <div class="cp-field-help">
+                IAM 权限：<code class="cp-mono">{{ row.iamPermission }}</code>
+              </div>
+              <div class="cp-field-help">
+                拒绝时行为：{{ row.denyBehavior }}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.cp-cred-mode-switch {
+  width: 100%;
+}
+
+.cp-cred-mode-switch .cp-segmented-btn {
+  flex: 1;
+}
+
+.cp-cred-full-span {
+  grid-column: 1 / -1;
+}
+
+.cp-cred-secret-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.cp-cred-secret-input {
+  padding-right: 44px;
+}
+
+.cp-cred-eye-btn {
+  position: absolute;
+  right: 4px;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--cp-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.cp-cred-eye-btn:hover {
+  background: var(--cp-surface-hover);
+  color: var(--cp-text);
+}
+</style>

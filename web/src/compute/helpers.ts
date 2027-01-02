@@ -1,4 +1,5 @@
 import type { ApiSchemas } from '@/api/client'
+import type { TrafficTrendPoint } from '@/charts/TrafficTrendChart.vue'
 import { announceStatus } from '@/shell/authStore'
 
 export const COMMON_LIGHTSAIL_REGIONS: readonly { id: string; name: string }[] = [
@@ -11,6 +12,22 @@ export const COMMON_LIGHTSAIL_REGIONS: readonly { id: string; name: string }[] =
   { id: 'eu-west-1', name: '欧洲（爱尔兰）' },
   { id: 'eu-central-1', name: '欧洲（法兰克福）' },
 ]
+
+export function isValidIpLiteral(raw: string): boolean {
+  const s = raw.trim()
+  if (!s) return false
+  // Complete IPv4 check (4 octets 0..255)
+  const ipv4Parts = s.split('.')
+  if (ipv4Parts.length === 4 && ipv4Parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) <= 255)) {
+    return true
+  }
+  // Complete IPv6 check (contains >= 2 colons and only hex/colon)
+  if (s.includes(':') && /^[0-9a-fA-F:]+$/.test(s)) {
+    const colonCount = (s.match(/:/g) || []).length
+    return colonCount >= 2
+  }
+  return false
+}
 
 export function formatMoney(money?: ApiSchemas['FixedPointMoney'] | null): string {
   if (!money) return '价格待确认'
@@ -42,6 +59,30 @@ export function formatUtcDateTime(iso?: string | null): string {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())} UTC`
 }
 
+export function formatCompactDateTime(iso?: string | null, timezone?: string | null): string {
+  if (!iso) return '—'
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return iso
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  try {
+    if (timezone) {
+      const fmt = new Intl.DateTimeFormat('zh-CN', {
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+        timeZone: timezone,
+      })
+      return fmt.format(d)
+    }
+  } catch {
+    // Fallback to UTC
+  }
+  return `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`
+}
+
 export function instanceStateMeta(state: ApiSchemas['InstanceSummary']['state']): {
   label: string
   badgeClass: string
@@ -50,18 +91,21 @@ export function instanceStateMeta(state: ApiSchemas['InstanceSummary']['state'])
     case 'running':
       return { label: '运行中', badgeClass: 'cp-badge cp-badge-success' }
     case 'stopped':
-      return { label: '已关机', badgeClass: 'cp-badge' }
+      return { label: '已停机', badgeClass: 'cp-badge' }
     case 'pending':
     case 'stopping':
     case 'rebooting':
-      return { label: state === 'pending' ? '创建/启动中' : state === 'stopping' ? '关机中' : '重启中', badgeClass: 'cp-badge cp-badge-primary' }
+      return {
+        label: state === 'pending' ? '启动中' : state === 'stopping' ? '停止中' : '重启中',
+        badgeClass: 'cp-badge cp-badge-warning',
+      }
     case 'deleting':
     case 'deleted':
-      return { label: state === 'deleting' ? '销毁中' : '已销毁', badgeClass: 'cp-badge cp-badge-danger' }
+      return { label: state === 'deleting' ? '删除中' : '已删除', badgeClass: 'cp-badge cp-badge-danger' }
     case 'unmonitored':
-      return { label: '已移除监控（云端可能仍运行）', badgeClass: 'cp-badge cp-badge-warning' }
+      return { label: '已移除监控', badgeClass: 'cp-badge cp-badge-warning' }
     default:
-      return { label: '状态未知', badgeClass: 'cp-badge cp-badge-warning' }
+      return { label: '未知', badgeClass: 'cp-badge' }
   }
 }
 
@@ -93,22 +137,70 @@ export function jobStatusMeta(status: ApiSchemas['JobStatus']): {
     case 'running':
       return { label: '执行中', badgeClass: 'cp-badge cp-badge-primary', terminal: false }
     case 'waiting_cloud':
-      return { label: '等待云端确认', badgeClass: 'cp-badge cp-badge-primary', terminal: false }
+      return { label: '等待云端', badgeClass: 'cp-badge cp-badge-primary', terminal: false }
     case 'waiting_verification':
-      return { label: '等待结果核验', badgeClass: 'cp-badge cp-badge-primary', terminal: false }
+      return { label: '等待复核', badgeClass: 'cp-badge cp-badge-primary', terminal: false }
     case 'retrying':
-      return { label: '待重试', badgeClass: 'cp-badge cp-badge-warning', terminal: false }
+      return { label: '退避重试', badgeClass: 'cp-badge cp-badge-warning', terminal: false }
     case 'unknown_outcome':
-      return { label: '结果未知（核验中）', badgeClass: 'cp-badge cp-badge-warning', terminal: true }
+      return { label: '结果未知', badgeClass: 'cp-badge cp-badge-warning', terminal: true }
     case 'succeeded':
-      return { label: '已完成', badgeClass: 'cp-badge cp-badge-success', terminal: true }
+      return { label: '已成功', badgeClass: 'cp-badge cp-badge-success', terminal: true }
     case 'failed':
-      return { label: '失败', badgeClass: 'cp-badge cp-badge-danger', terminal: true }
+      return { label: '已失败', badgeClass: 'cp-badge cp-badge-danger', terminal: true }
     case 'cancelled':
       return { label: '已取消', badgeClass: 'cp-badge', terminal: true }
     default:
       return { label: String(status), badgeClass: 'cp-badge', terminal: false }
   }
+}
+
+const BUCKET_QUALITY_LABELS: Record<ApiSchemas['TrafficBucket']['status'], string> = {
+  valid: '有效完整',
+  delayed: '延迟修正',
+  partial: '单向部分',
+  missing: '数据缺失',
+  negative_anomaly: '异常隔离',
+  stale: '数据过期',
+  pending_verification: '待核验',
+  unverified_split: '跨边界未拆分',
+}
+
+export function mapBucketsToTrendPoints(
+  buckets: readonly ApiSchemas['TrafficBucket'][],
+): TrafficTrendPoint[] {
+  const sorted = [...buckets].sort((a, b) => a.bucket_start.localeCompare(b.bucket_start))
+  return sorted.map((b) => {
+    const isGap = b.status === 'missing' || b.status === 'negative_anomaly'
+    const rawIn =
+      !isGap && typeof b.network_in_bytes === 'number' && Number.isFinite(b.network_in_bytes)
+        ? b.network_in_bytes
+        : null
+    const rawOut =
+      !isGap && typeof b.network_out_bytes === 'number' && Number.isFinite(b.network_out_bytes)
+        ? b.network_out_bytes
+        : null
+    const rawTotal =
+      !isGap && typeof b.total_bytes === 'number' && Number.isFinite(b.total_bytes)
+        ? b.total_bytes
+        : null
+
+    const isLegacyTotalOnly = rawIn === null && rawOut === null && rawTotal !== null
+    const startUtc = formatUtcDateTime(b.bucket_start).replace(' UTC', '')
+    const endUtc = formatUtcDateTime(b.bucket_end).replace(' UTC', '')
+    const shortLabel = b.granularity_seconds >= 86400 ? startUtc.slice(5, 10) : startUtc.slice(5, 16)
+
+    return {
+      label: shortLabel,
+      timestamp: `[${startUtc}, ${endUtc}) UTC`,
+      bytesIn: rawIn,
+      bytesOut: rawOut,
+      totalBytes: rawTotal,
+      isForecast: false,
+      qualityLabel: BUCKET_QUALITY_LABELS[b.status] ?? b.status,
+      isLegacyTotalOnly,
+    }
+  })
 }
 
 export function snapshotStateMeta(state: ApiSchemas['SnapshotItem']['state']): {

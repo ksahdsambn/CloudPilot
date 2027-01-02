@@ -662,3 +662,25 @@ export function defaultGrantActionsForCanCreate(canCreate: boolean): string[] {
   ]
   return canCreate ? all : all.filter((a) => a !== 'create')
 }
+
+export function normalizeTotpInput(raw: string): string {
+  const digits = raw.replace(/[\s-]+/g, '')
+  return digits.slice(0, 6)
+}
+
+export function normalizeRecoveryCodeInput(raw: string): string {
+  return raw.replace(/[\r\n\t]+/g, '').trim()
+}
+
+export function isSafeInternalRedirect(raw: unknown, fallback = '/overview'): string {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return fallback
+  }
+  const pathOnly = trimmed.split('?')[0]?.split('#')[0] || ''
+  if (['/login', '/bootstrap', '/invite/accept', '/password-reset'].includes(pathOnly)) {
+    return fallback
+  }
+  return trimmed
+}

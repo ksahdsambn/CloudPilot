@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import { accessApi, acquireConfirmationToken } from '../api'
 import '../access.css'
 import { formatUtcDateTime, ROLE_META } from '../helpers'
@@ -16,7 +17,6 @@ const isAdmin = computed(() => auth.isSuperAdmin.value)
 const loading = ref(true)
 const previewLoading = ref(false)
 const executing = ref(false)
-const updatedAt = ref<string | null>(null)
 const localError = ref<ApiError | null>(null)
 
 const instances = ref<ApiSchemas['InstanceSummary'][]>([])
@@ -42,6 +42,15 @@ const confirmOpen = ref(false)
 const selectedInstances = computed(() =>
   instances.value.filter((inst) => selectedInstanceIds.value.includes(inst.id)),
 )
+
+const sourceOwnersSummary = computed(() => {
+  const owners = new Map<string, number>()
+  for (const inst of selectedInstances.value) {
+    const label = inst.owner_username || inst.owner_user_id || '未知归属'
+    owners.set(label, (owners.get(label) || 0) + 1)
+  }
+  return Array.from(owners.entries()).map(([owner, count]) => `${owner} (${count} 台)`)
+})
 
 const targetUser = computed(() => users.value.find((u) => u.id === targetUserId.value) || null)
 
@@ -78,11 +87,18 @@ const executeBlockReason = computed(() => {
 
 const canExecute = computed(() => !executing.value && executeBlockReason.value === '')
 
+function invalidatePreview() {
+  preview.value = null
+  isolationGate.oldAccessRevoked = false
+  isolationGate.dataSanitized = false
+  isolationGate.ledgerSplitConfirmed = false
+}
+
 function toggleInstance(id: string) {
   const idx = selectedInstanceIds.value.indexOf(id)
   if (idx >= 0) selectedInstanceIds.value.splice(idx, 1)
   else selectedInstanceIds.value.push(id)
-  preview.value = null
+  invalidatePreview()
 }
 
 async function loadData() {
@@ -99,7 +115,9 @@ async function loadData() {
     ])
     instances.value = instRes.items
     users.value = userRes.items.filter((u) => !u.disabled)
-    updatedAt.value = new Date().toISOString()
+    const validIds = new Set(instRes.items.map((i) => i.id))
+    selectedInstanceIds.value = selectedInstanceIds.value.filter((id) => validIds.has(id))
+    auth.markDataFresh()
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
@@ -156,6 +174,9 @@ async function handleExecuteTransfer() {
     if (!token) return
     transferResult.value = await accessApi.executeOwnershipTransfer(reqBody, token)
     confirmOpen.value = false
+    invalidatePreview()
+    selectedInstanceIds.value = []
+    await loadData()
     auth.announceStatus('所有权转移已完成，旧排程已取消并保留管理员保护锁', 'polite')
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
@@ -170,47 +191,50 @@ onMounted(() => {
 </script>
 
 <template>
-  <section class="cp-access-page" aria-label="所有权转移向导">
-    <header class="cp-access-header">
-      <div class="cp-access-title-group">
-        <span class="cp-badge cp-badge-primary">跨用户资源交接 · ID-02</span>
-        <h1>所有权转移向导</h1>
-        <p class="cp-access-subtitle">
-          默认采用干净镜像重建（clean_rebuild），自动取消旧排程与待销毁、保留管理员保护锁、撤回旧 DNS 与访问并切分账本归属。
-        </p>
-      </div>
-      <div class="cp-access-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="实例与用户" />
-        <router-link to="/users" class="cp-btn cp-btn-sm">返回用户列表</router-link>
-      </div>
-    </header>
+  <section class="cp-page" aria-label="所有权转移向导">
+    <PageHeader
+      title="所有权转移向导"
+      back-to="/users"
+      back-label="用户管理"
+      breadcrumb="所有权转移"
+      subtitle="默认采用干净镜像重建（clean_rebuild），自动取消旧排程与待销毁、保留管理员保护锁并切分账本。"
+      :show-search-link="true"
+      :show-bell-link="true"
+    >
+      <template #actions>
+        <button type="button" class="cp-btn cp-btn-sm" @click="loadData">
+          <CpIcon name="refresh" :size="16" />
+          <span>刷新范围</span>
+        </button>
+      </template>
+    </PageHeader>
 
     <div v-if="!isAdmin" class="cp-notice-box cp-notice-danger" role="alert">
       仅超级管理员可执行跨用户所有权转移。
     </div>
 
-    <div class="cp-form-stack" v-else>
+    <div v-else class="cp-form-stack">
       <ErrorBanner :error="localError" @dismiss="localError = null" />
 
       <div v-if="transferResult" class="cp-notice-box cp-notice-success" data-testid="transfer-completed-banner">
-        <strong>✓ 所有权转移已完成（ID: <code>{{ transferResult.transfer_id }}</code>）</strong>
+        <strong>✓ 所有权转移已完成（ID: <code class="cp-mono">{{ transferResult.transfer_id }}</code>）</strong>
         <ul style="margin: 6px 0 0; padding-left: 18px;">
           <li>已转移实例：{{ transferResult.transferred_instance_ids.join(', ') }}</li>
           <li>已冻结并取消旧排程：{{ transferResult.revoked_schedule_ids.join(', ') || '无' }}</li>
           <li>已取消待销毁倒计时：{{ transferResult.cancelled_destruction_ids.join(', ') || '无' }}</li>
-          <li>完成时间：{{ formatUtcDateTime(transferResult.completed_at) }}</li>
+          <li class="cp-num">完成时间：{{ formatUtcDateTime(transferResult.completed_at) }}</li>
         </ul>
       </div>
 
-      <div v-if="loading" class="cp-card cp-form-stack" role="status">
+      <div v-if="loading" class="cp-skeleton-card" role="status" aria-label="正在加载实例与用户">
         <div class="cp-skeleton-line" style="width: 65%" />
         <div class="cp-skeleton-line" style="width: 85%" />
       </div>
 
-      <div class="cp-form-stack" v-else>
+      <div v-else class="cp-form-stack">
         <!-- Step 1: Select Instances, Target User & Mode -->
         <article class="cp-card cp-form-stack" data-testid="transfer-config-card">
-          <h2 style="margin: 0; font-size: 16px;">1. 选择待转移实例、接收用户与交接模式</h2>
+          <h2 style="margin: 0; font-size: 18px;">1. 选择待转移实例、接收用户与交接模式</h2>
 
           <div class="cp-field-group">
             <label>选择需要转移的实例（已选 {{ selectedInstanceIds.length }} 台）</label>
@@ -219,8 +243,7 @@ onMounted(() => {
               <label
                 v-for="inst in instances"
                 :key="inst.id"
-                class="cp-card cp-check-label"
-                style="padding: 8px 12px; cursor: pointer;"
+                class="cp-card-compact cp-check-label cp-transfer-inst-pill"
               >
                 <input
                   type="checkbox"
@@ -230,7 +253,9 @@ onMounted(() => {
                 />
                 <span>
                   <strong>{{ inst.alias || inst.cloud_name }}</strong>
-                  <span class="cp-field-help"> ({{ inst.owner_username || inst.owner_user_id }} · {{ inst.region }} · gen {{ inst.generation }})</span>
+                  <span class="cp-field-help cp-num">
+                    ({{ inst.owner_username || inst.owner_user_id }} · {{ inst.region }} · gen {{ inst.generation }})
+                  </span>
                 </span>
               </label>
             </div>
@@ -244,7 +269,7 @@ onMounted(() => {
                 v-model="targetUserId"
                 class="cp-select"
                 data-testid="transfer-target-user-select"
-                @change="preview = null"
+                @change="invalidatePreview"
               >
                 <option value="">请选择接收用户…</option>
                 <option v-for="u in users" :key="u.id" :value="u.id">
@@ -261,6 +286,7 @@ onMounted(() => {
                 type="text"
                 class="cp-input"
                 placeholder="例如：sshk_new_owner"
+                @input="invalidatePreview"
               />
             </div>
           </div>
@@ -268,26 +294,26 @@ onMounted(() => {
           <div class="cp-field-group">
             <label>交接隔离模式</label>
             <div class="cp-grid-2">
-              <label class="cp-card cp-check-label" style="cursor: pointer;">
+              <label class="cp-card-compact cp-check-label" style="cursor: pointer;">
                 <input
                   v-model="mode"
                   type="radio"
                   value="clean_rebuild"
                   data-testid="transfer-mode-clean-rebuild"
-                  @change="preview = null"
+                  @change="invalidatePreview"
                 />
                 <div>
                   <strong>clean_rebuild（默认推荐：干净镜像重建）</strong>
                   <div class="cp-field-help">旧盘、快照、启动脚本、日志与原访问密钥留在原归属，确保零残留隔离。</div>
                 </div>
               </label>
-              <label class="cp-card cp-check-label" style="cursor: pointer;">
+              <label class="cp-card-compact cp-check-label" style="cursor: pointer;">
                 <input
                   v-model="mode"
                   type="radio"
                   value="in_place_retain"
                   data-testid="transfer-mode-in-place"
-                  @change="preview = null"
+                  @change="invalidatePreview"
                 />
                 <div>
                   <strong>in_place_retain（管理员特批：原位保留）</strong>
@@ -299,7 +325,14 @@ onMounted(() => {
 
           <div class="cp-field-group">
             <label for="tr-reason">交接原因与审计备注</label>
-            <input id="tr-reason" v-model="reason" type="text" class="cp-input" placeholder="例如：成员离职交接至新负责人" />
+            <input
+              id="tr-reason"
+              v-model="reason"
+              type="text"
+              class="cp-input"
+              placeholder="例如：成员离职交接至新负责人"
+              @input="invalidatePreview"
+            />
           </div>
 
           <div>
@@ -315,10 +348,10 @@ onMounted(() => {
           </div>
         </article>
 
-        <!-- Step 2: Dependency Preview & Isolation Gate -->
+        <!-- Step 2: Side-by-side Source, Target, Generation & Impact Preview -->
         <article v-if="preview" class="cp-card cp-form-stack" data-testid="transfer-preview-card">
           <div class="cp-access-header" style="align-items: center;">
-            <h2 style="margin: 0; font-size: 16px;">2. 依赖影响预览与隔离验证门禁</h2>
+            <h2 style="margin: 0; font-size: 18px;">2. 交接前后对比与隔离验证门禁</h2>
             <div class="cp-chip-list">
               <span class="cp-badge" :class="preview.eligible ? 'cp-badge-success' : 'cp-badge-danger'">
                 {{ preview.eligible ? '✓ 满足交接条件' : '✕ 存在阻断项' }}
@@ -326,6 +359,30 @@ onMounted(() => {
               <span class="cp-badge" :class="preview.target_quota_sufficient ? 'cp-badge-success' : 'cp-badge-danger'">
                 {{ preview.target_quota_sufficient ? '✓ 目标用户配额充足' : '✕ 目标用户配额不足' }}
               </span>
+            </div>
+          </div>
+
+          <!-- Side-by-side Source vs Target vs Generation -->
+          <div class="cp-grid-3" data-testid="transfer-side-by-side-summary">
+            <div class="cp-notice-box">
+              <div class="cp-field-help">来源归属 (Source)</div>
+              <strong style="display: block; margin-top: 4px;">
+                {{ sourceOwnersSummary.join('、') || '—' }}
+              </strong>
+            </div>
+            <div class="cp-notice-box cp-notice-primary">
+              <div class="cp-field-help">目标接收用户 (Target)</div>
+              <strong style="display: block; margin-top: 4px;">
+                {{ targetUser ? `${targetUser.username} (${ROLE_META[targetUser.role].label})` : targetUserId }}
+              </strong>
+            </div>
+            <div class="cp-notice-box">
+              <div class="cp-field-help">锁定代次 (Generation)</div>
+              <ul style="margin: 4px 0 0; padding-left: 16px; font-size: 13px;" class="cp-num">
+                <li v-for="inst in selectedInstances" :key="inst.id">
+                  {{ inst.alias || inst.cloud_name }} · gen {{ inst.generation }}
+                </li>
+              </ul>
             </div>
           </div>
 
@@ -360,7 +417,7 @@ onMounted(() => {
             <strong>账本切分说明：</strong>{{ preview.ledger_split_note }}
           </div>
 
-          <div class="cp-card cp-form-stack" style="background: var(--cp-surface-muted);" data-testid="isolation-gate-box">
+          <div class="cp-card-compact cp-form-stack" style="background: var(--cp-surface-muted);" data-testid="isolation-gate-box">
             <h3 style="margin: 0; font-size: 14px;">隔离验证确认门禁（Isolation Verification Gate）</h3>
             <label v-if="mode === 'in_place_retain'" class="cp-check-label">
               <input v-model="isolationGate.oldAccessRevoked" type="checkbox" data-testid="gate-access-revoked" />
@@ -415,3 +472,10 @@ onMounted(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.cp-transfer-inst-pill {
+  padding: 10px 14px;
+  cursor: pointer;
+}
+</style>

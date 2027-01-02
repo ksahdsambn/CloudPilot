@@ -1,17 +1,21 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { announceStatus, subscribeSseEvents, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
 import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import TrafficSubnav from '../components/TrafficSubnav.vue'
 import { acquireTrafficConfirmationToken, ensureTrafficReauth, trafficApi } from '../api'
 import {
   BREAKER_STATUS_META,
   COMPLETENESS_META,
   formatBpsPercent,
+  formatBytesBinary,
   formatBytesDecimal,
   formatUtcDateTime,
   type BreakerLockStatus,
@@ -227,6 +231,7 @@ async function executeConfirmedAction() {
     announceStatus(actionFeedback.value, 'polite')
     await loadBreakers()
   } catch (err) {
+    pendingAction.value = null
     if (err instanceof ApiError) localError.value = err
   } finally {
     mutating.value = false
@@ -248,24 +253,35 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="cp-traffic-page" aria-labelledby="traffic-breakers-heading">
-    <div class="cp-traffic-header">
-      <div class="cp-traffic-title-group">
+  <section class="cp-page cp-traffic-page" aria-label="流量熔断锁管理">
+    <PageHeader
+      title="流量熔断锁管理"
+      :count="!loading ? filteredLocks.length : null"
+      count-label="熔断锁记录数量"
+      subtitle="熔断锁持久化阻止手动、定时、批量、API 及换 IP 启动；需新账期完整有效样本或调高阈值后完成重认证与安全校验方可解锁。"
+      :show-search-link="true"
+      :show-bell-link="true"
+    >
+      <template #badge>
         <span class="cp-badge cp-badge-primary">NET-03 / JOB-02 二级熔断保护</span>
-        <h1 id="traffic-breakers-heading">流量熔断锁管理</h1>
-        <p class="cp-traffic-subtitle">
-          熔断锁持久化阻止手动、定时、批量、API 及换 IP 启动；需新账期完整有效样本或调高阈值后完成重认证与安全校验方可解锁。
-        </p>
-      </div>
-      <div class="cp-traffic-actions">
         <DataFreshnessBadge :updated-at="updatedAt" />
-        <button type="button" class="cp-btn cp-btn-sm" :disabled="loading" @click="loadBreakers">
-          刷新熔断锁
+      </template>
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn cp-btn-sm"
+          :disabled="loading"
+          :aria-busy="loading"
+          @click="loadBreakers"
+        >
+          <CpIcon name="refresh" :size="15" />
+          <span>刷新熔断锁</span>
         </button>
-      </div>
-    </div>
-
-    <TrafficSubnav />
+      </template>
+      <template #below>
+        <TrafficSubnav />
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" allow-retry @retry="loadBreakers" @dismiss="localError = null" />
 
@@ -313,12 +329,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div class="cp-row-actions" style="margin-top: 10px">
+      <div class="cp-row-actions" style="margin-top: 12px">
         <span
           v-for="(meta, key) in BREAKER_STATUS_META"
           :key="key"
           :class="meta.badgeClass"
           :title="meta.description"
+          :data-testid="`breaker-legend-${key}`"
         >
           {{ meta.icon }} {{ meta.label }}
         </span>
@@ -326,24 +343,30 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Breakers Table + Mobile Cards -->
-    <div class="cp-card">
-      <div v-if="loading">
-        <div class="cp-skeleton-line" style="width: 75%; margin-bottom: 8px" />
-        <div class="cp-skeleton-line" style="width: 55%" />
+    <div v-if="loading" class="cp-card" aria-busy="true">
+      <div class="cp-form-stack">
+        <div v-for="idx in 3" :key="idx" class="cp-skeleton-row" />
       </div>
-      <div v-else-if="filteredLocks.length === 0" class="cp-empty-state">
-        当前无符合条件的流量熔断锁记录
-      </div>
-      <template v-else>
+    </div>
+
+    <EmptyState
+      v-else-if="filteredLocks.length === 0"
+      title="当前无符合条件的流量熔断锁记录"
+      description="所有实例均处于正常状态，或可切换上方 6 态筛选条件查看历史已释放记录。"
+      icon="lock"
+    />
+
+    <template v-else>
+      <div class="cp-table-card">
         <div class="cp-table-wrap">
           <table class="cp-table">
             <thead>
               <tr>
                 <th>熔断锁 / 实例</th>
                 <th>状态（6 态）</th>
-                <th>触发证据 & 账期</th>
+                <th>触发证据 & UTC 账期</th>
                 <th>配额与样本安全核验</th>
-                <th>操作</th>
+                <th>控制操作</th>
               </tr>
             </thead>
             <tbody>
@@ -368,17 +391,17 @@ onBeforeUnmount(() => {
                   <span :class="BREAKER_STATUS_META[lock.status].badgeClass" :data-testid="`breaker-status-${lock.id}`">
                     {{ BREAKER_STATUS_META[lock.status].icon }} {{ BREAKER_STATUS_META[lock.status].label }}
                   </span>
-                  <div class="cp-field-help" style="margin-top: 4px">
+                  <div class="cp-field-help cp-num" style="margin-top: 4px">
                     锁定时间：{{ formatUtcDateTime(lock.locked_at) }}
                     <span v-if="lock.released_at"> · 释放：{{ formatUtcDateTime(lock.released_at) }}</span>
                   </div>
                 </td>
                 <td>
-                  <div>账期：<code>{{ lock.period }}</code></div>
-                  <div>原因：{{ lock.reason }}</div>
-                  <div class="cp-field-help">
-                    触发用量：{{ formatBytesDecimal(lock.evidence_used_bytes) }} /
-                    阈值：{{ formatBytesDecimal(lock.evidence_threshold_bytes) }}
+                  <div>UTC 账期：<code>{{ lock.period }}</code></div>
+                  <div>触发原因：{{ lock.reason }}</div>
+                  <div class="cp-field-help cp-num">
+                    证据用量：{{ formatBytesBinary(lock.evidence_used_bytes) }}（{{ formatBytesDecimal(lock.evidence_used_bytes) }}） /
+                    阈值：{{ formatBytesBinary(lock.evidence_threshold_bytes) }}
                   </div>
                 </td>
                 <td>
@@ -392,7 +415,7 @@ onBeforeUnmount(() => {
                   </button>
                   <div
                     v-if="inspectedTraffic[lock.id]"
-                    class="cp-field-help"
+                    class="cp-field-help cp-num"
                     style="margin-top: 6px"
                     :data-testid="`safety-result-${lock.id}`"
                   >
@@ -403,8 +426,8 @@ onBeforeUnmount(() => {
                       数据已过期 (&gt;15m)
                     </span>
                     <div style="margin-top: 4px">
-                      当前用量：{{ formatBytesDecimal(inspectedTraffic[lock.id]!.total_bytes) }}
-                      / 配额：{{ formatBytesDecimal(inspectedTraffic[lock.id]!.quota_bytes) }}
+                      当前用量：{{ formatBytesBinary(inspectedTraffic[lock.id]!.total_bytes) }}
+                      / 配额：{{ formatBytesBinary(inspectedTraffic[lock.id]!.quota_bytes) }}
                       ({{ formatBpsPercent(inspectedTraffic[lock.id]!.utilization_basis_points) }})
                     </div>
                   </div>
@@ -458,54 +481,64 @@ onBeforeUnmount(() => {
             </tbody>
           </table>
         </div>
+      </div>
 
-        <div class="cp-mobile-cards">
-          <div v-for="lock in filteredLocks" :key="lock.id" class="cp-mobile-card">
-            <div class="cp-mobile-card-row">
-              <strong>{{ instanceMap.get(lock.instance_id)?.alias || lock.instance_id }}</strong>
-              <span :class="BREAKER_STATUS_META[lock.status].badgeClass">
-                {{ BREAKER_STATUS_META[lock.status].icon }} {{ BREAKER_STATUS_META[lock.status].label }}
-              </span>
-            </div>
-            <div class="cp-field-help">{{ lock.period }} · {{ lock.reason }}</div>
-            <div class="cp-mobile-card-row">
-              <span>证据用量 / 阈值</span>
-              <span>{{ formatBytesDecimal(lock.evidence_used_bytes) }} / {{ formatBytesDecimal(lock.evidence_threshold_bytes) }}</span>
-            </div>
-            <div class="cp-row-actions">
-              <DisabledActionHint
-                :id="`m-release-breaker-${lock.id}`"
-                :disabled="getReleaseDisabledReason(lock).disabled || mutating"
-                :reason-code="getReleaseDisabledReason(lock).reasonCode"
-                :reason="getReleaseDisabledReason(lock).reason"
-              >
-                <template #default="{ describedBy, title, disabled }">
-                  <button
-                    type="button"
-                    class="cp-btn cp-btn-warning cp-btn-sm"
-                    :disabled="disabled"
-                    :aria-describedby="describedBy"
-                    :title="title"
-                    @click="openConfirmAction('release', lock)"
-                  >
-                    安全解锁
-                  </button>
-                </template>
-              </DisabledActionHint>
-              <button
-                v-if="isAdmin"
-                type="button"
-                class="cp-btn cp-btn-primary cp-btn-sm"
-                :disabled="getControlledStartDisabledReason(lock).disabled || mutating"
-                @click="openConfirmAction('controlled_start', lock)"
-              >
-                跨月受控开机
-              </button>
-            </div>
+      <div class="cp-mobile-cards">
+        <div v-for="lock in filteredLocks" :key="lock.id" class="cp-mobile-card">
+          <div class="cp-mobile-card-row">
+            <strong>{{ instanceMap.get(lock.instance_id)?.alias || lock.instance_id }}</strong>
+            <span :class="BREAKER_STATUS_META[lock.status].badgeClass">
+              {{ BREAKER_STATUS_META[lock.status].icon }} {{ BREAKER_STATUS_META[lock.status].label }}
+            </span>
+          </div>
+          <div class="cp-field-help">{{ lock.period }} · {{ lock.reason }}</div>
+          <div class="cp-mobile-card-row cp-num">
+            <span>证据用量 / 阈值</span>
+            <span>{{ formatBytesBinary(lock.evidence_used_bytes) }} / {{ formatBytesBinary(lock.evidence_threshold_bytes) }}</span>
+          </div>
+          <div class="cp-row-actions">
+            <DisabledActionHint
+              :id="`m-release-breaker-${lock.id}`"
+              :disabled="getReleaseDisabledReason(lock).disabled || mutating"
+              :reason-code="getReleaseDisabledReason(lock).reasonCode"
+              :reason="getReleaseDisabledReason(lock).reason"
+            >
+              <template #default="{ describedBy, title, disabled }">
+                <button
+                  type="button"
+                  class="cp-btn cp-btn-warning cp-btn-sm"
+                  :disabled="disabled"
+                  :aria-describedby="describedBy"
+                  :title="title"
+                  @click="openConfirmAction('release', lock)"
+                >
+                  安全解锁
+                </button>
+              </template>
+            </DisabledActionHint>
+            <DisabledActionHint
+              :id="`m-controlled-start-${lock.id}`"
+              :disabled="getControlledStartDisabledReason(lock).disabled || mutating"
+              :reason-code="getControlledStartDisabledReason(lock).reasonCode"
+              :reason="getControlledStartDisabledReason(lock).reason"
+            >
+              <template #default="{ describedBy, title, disabled }">
+                <button
+                  type="button"
+                  class="cp-btn cp-btn-primary cp-btn-sm"
+                  :disabled="disabled"
+                  :aria-describedby="describedBy"
+                  :title="title"
+                  @click="openConfirmAction('controlled_start', lock)"
+                >
+                  跨月受控开机
+                </button>
+              </template>
+            </DisabledActionHint>
           </div>
         </div>
-      </template>
-    </div>
+      </div>
+    </template>
 
     <ConfirmDangerModal
       :open="pendingAction !== null"

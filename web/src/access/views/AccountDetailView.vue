@@ -1,17 +1,23 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import AccessModal from '../components/AccessModal.vue'
 import CredentialFormFields, { type CredentialDraft } from '../components/CredentialFormFields.vue'
 import PermissionMatrix from '../components/PermissionMatrix.vue'
 import { accessApi, acquireConfirmationToken } from '../api'
 import '../access.css'
-import { canonicalCredentialDigestValue, COMMON_LIGHTSAIL_REGIONS, defaultGrantActionsForCanCreate, formatUtcDateTime } from '../helpers'
+import {
+  canonicalCredentialDigestValue,
+  COMMON_LIGHTSAIL_REGIONS,
+  defaultGrantActionsForCanCreate,
+  formatUtcDateTime,
+} from '../helpers'
 
 const route = useRoute()
 const router = useRouter()
@@ -22,7 +28,6 @@ const accountId = computed(() => String(route.params.id || ''))
 
 const loading = ref(true)
 const refreshing = ref(false)
-const updatedAt = ref<string | null>(null)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
 
@@ -42,22 +47,26 @@ const activeTab = ref<'regions' | 'credentials' | 'permissions' | 'grants'>('reg
 const lastTestResult = ref<ApiSchemas['CredentialTestResult'] | null>(null)
 const testingCredId = ref<string | null>(null)
 
+function emptyCredDraft(): CredentialDraft {
+  return {
+    kind: 'access_key',
+    label: '',
+    access_key_id: '',
+    secret_access_key: '',
+    role_arn: '',
+    source_credential_id: '',
+    external_id: '',
+    session_name: 'cloudpilot-session',
+    session_duration_seconds: 3600,
+  }
+}
+
 // Add / Rotate Credential modal
 const credModalOpen = ref(false)
 const credModalMode = ref<'add' | 'rotate'>('add')
 const rotatingCredId = ref<string | null>(null)
 const credBusy = ref(false)
-const credDraft = ref<CredentialDraft>({
-  kind: 'access_key',
-  label: '',
-  access_key_id: '',
-  secret_access_key: '',
-  role_arn: '',
-  source_credential_id: '',
-  external_id: '',
-  session_name: 'cloudpilot-session',
-  session_duration_seconds: 3600,
-})
+const credDraft = ref<CredentialDraft>(emptyCredDraft())
 
 // Grant editor
 const grantForm = reactive({
@@ -76,6 +85,36 @@ const dangerRequireText = ref(false)
 const dangerBusy = ref(false)
 const pendingDangerFn = ref<(() => Promise<void>) | null>(null)
 
+const availableTabs = computed(() => {
+  const tabs: Array<{ id: 'regions' | 'permissions' | 'credentials' | 'grants'; label: string; testid: string }> = [
+    { id: 'regions', label: '区域配额与同步进度', testid: 'tab-regions' },
+  ]
+  if (isAdmin.value) {
+    tabs.push(
+      { id: 'permissions', label: '9 类 IAM 权限检测矩阵', testid: 'tab-permissions' },
+      { id: 'credentials', label: `凭据管理 (${credentials.value.length})`, testid: 'tab-credentials' },
+      { id: 'grants', label: `用户账号授权 (${grants.value.length})`, testid: 'tab-grants' },
+    )
+  }
+  return tabs
+})
+
+function handleTabKeydown(event: KeyboardEvent, idx: number) {
+  const tabs = availableTabs.value
+  if (tabs.length <= 1) return
+  let nextIdx = -1
+  if (event.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length
+  else if (event.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length
+  else if (event.key === 'Home') nextIdx = 0
+  else if (event.key === 'End') nextIdx = tabs.length - 1
+  if (nextIdx >= 0 && tabs[nextIdx]) {
+    event.preventDefault()
+    activeTab.value = tabs[nextIdx]!.id
+    const btn = document.querySelector<HTMLButtonElement>(`[data-testid="${tabs[nextIdx]!.testid}"]`)
+    btn?.focus()
+  }
+}
+
 function syncProgressBadge(status: ApiSchemas['RegionSyncProgress']['status']) {
   if (status === 'succeeded') return { label: '✓ 成功', cls: 'cp-badge cp-badge-success' }
   if (status === 'failed') return { label: '✕ 失败', cls: 'cp-badge cp-badge-danger' }
@@ -89,39 +128,54 @@ function credStatusBadge(status: ApiSchemas['AccountCredentialItem']['status']) 
   return { label: '已停用', cls: 'cp-badge cp-badge-warning' }
 }
 
+function closeCredModal() {
+  credModalOpen.value = false
+  rotatingCredId.value = null
+  credDraft.value = emptyCredDraft()
+}
+
+let loadSeq = 0
+
 async function loadAll(isManualRefresh = false) {
+  const seq = ++loadSeq
+  const currentId = accountId.value
   if (isManualRefresh) refreshing.value = true
   else loading.value = true
   localError.value = null
 
   try {
     const [acc, regList, sync] = await Promise.all([
-      accessApi.getAccount(accountId.value),
-      accessApi.listAccountRegions(accountId.value),
-      accessApi.getAccountSyncStatus(accountId.value),
+      accessApi.getAccount(currentId),
+      accessApi.listAccountRegions(currentId),
+      accessApi.getAccountSyncStatus(currentId),
     ])
+    if (seq !== loadSeq) return
     account.value = acc
     regions.value = regList
     syncStatus.value = sync
 
     if (isAdmin.value) {
       const [creds, perms, grantList, userList] = await Promise.all([
-        accessApi.listAccountCredentials(accountId.value),
-        accessApi.getAccountPermissions(accountId.value),
-        accessApi.listAccountGrants(accountId.value),
+        accessApi.listAccountCredentials(currentId),
+        accessApi.getAccountPermissions(currentId),
+        accessApi.listAccountGrants(currentId),
         accessApi.listUsers({ limit: 100 }),
       ])
+      if (seq !== loadSeq) return
       credentials.value = creds
       permissionsSummary.value = perms
       grants.value = grantList
       users.value = userList.items
     }
-    updatedAt.value = new Date().toISOString()
+    auth.markDataFresh()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
-    refreshing.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -167,17 +221,7 @@ async function handleTestCredential(cred: ApiSchemas['AccountCredentialItem']) {
 function openAddCredModal() {
   credModalMode.value = 'add'
   rotatingCredId.value = null
-  credDraft.value = {
-    kind: 'access_key',
-    label: '',
-    access_key_id: '',
-    secret_access_key: '',
-    role_arn: '',
-    source_credential_id: '',
-    external_id: '',
-    session_name: 'cloudpilot-session',
-    session_duration_seconds: 3600,
-  }
+  credDraft.value = emptyCredDraft()
   credModalOpen.value = true
 }
 
@@ -185,15 +229,9 @@ function openRotateCredModal(cred: ApiSchemas['AccountCredentialItem']) {
   credModalMode.value = 'rotate'
   rotatingCredId.value = cred.id
   credDraft.value = {
+    ...emptyCredDraft(),
     kind: cred.kind,
     label: cred.label,
-    access_key_id: '',
-    secret_access_key: '',
-    role_arn: '',
-    source_credential_id: '',
-    external_id: '',
-    session_name: 'cloudpilot-session',
-    session_duration_seconds: 3600,
   }
   credModalOpen.value = true
 }
@@ -253,7 +291,7 @@ async function handleSaveCredential() {
       credentials.value = [...credentials.value, created]
       notice.value = `已为账号新增凭据「${created.label}」。`
     }
-    credModalOpen.value = false
+    closeCredModal()
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
@@ -370,7 +408,7 @@ async function handleSaveGrant() {
     const idx = grants.value.findIndex((g) => g.user_id === saved.user_id)
     if (idx >= 0) grants.value[idx] = saved
     else grants.value = [...grants.value, saved]
-    notice.value = `已保存用户 ${saved.user_id} 的账号使用权与区域授权。`
+    notice.value = `已保存用户 ${usernameForId(saved.user_id)} 的账号使用权与区域授权。`
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
   } finally {
@@ -380,7 +418,7 @@ async function handleSaveGrant() {
 
 function requestRevokeGrant(grant: ApiSchemas['AccountGrant']) {
   dangerTitle.value = '撤销用户云账号使用权'
-  dangerResourceName.value = grant.user_id
+  dangerResourceName.value = usernameForId(grant.user_id)
   dangerImpact.value = '撤销后该用户无法再在此账号下创建或管理新资源。'
   dangerRequireText.value = false
   pendingDangerFn.value = async () => {
@@ -400,7 +438,7 @@ function requestRevokeGrant(grant: ApiSchemas['AccountGrant']) {
     if (!token) return
     await accessApi.revokeAccountGrant(accountId.value, grant.user_id, token)
     grants.value = grants.value.filter((g) => g.user_id !== grant.user_id)
-    notice.value = `已撤销用户 ${grant.user_id} 的账号授权。`
+    notice.value = `已撤销用户 ${usernameForId(grant.user_id)} 的账号授权。`
   }
   dangerOpen.value = true
 }
@@ -423,24 +461,53 @@ function usernameForId(uid: string): string {
   return users.value.find((u) => u.id === uid)?.username || uid
 }
 
+watch(accountId, (newId, oldId) => {
+  if (!newId || newId === oldId) return
+  account.value = null
+  regions.value = []
+  syncStatus.value = null
+  credentials.value = []
+  permissionsSummary.value = null
+  grants.value = []
+  lastTestResult.value = null
+  testingCredId.value = null
+  localError.value = null
+  notice.value = ''
+  grantForm.user_id = ''
+  grantForm.allowed_regions = []
+  grantForm.can_create = true
+  closeCredModal()
+  dangerOpen.value = false
+  pendingDangerFn.value = null
+  void loadAll(false)
+})
+
 onMounted(() => {
   void loadAll(false)
+})
+
+onBeforeUnmount(() => {
+  closeCredModal()
 })
 </script>
 
 <template>
-  <section class="cp-access-page" aria-label="云账号详情">
-    <header class="cp-access-header">
-      <div class="cp-access-title-group">
-        <span class="cp-badge cp-badge-primary">云账号详情 · AWS-01 / AWS-02</span>
-        <h1>{{ account ? account.alias : '云账号详情' }}</h1>
-        <p class="cp-access-subtitle" v-if="account">
-          <span v-if="isAdmin">AWS Account ID: <code>{{ account.aws_account_id }}</code> · </span>
-          最近全量同步：{{ formatUtcDateTime(syncStatus?.last_full_sync_at || account.last_synced_at) }}
-        </p>
-      </div>
-      <div class="cp-access-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="账号状态" />
+  <section class="cp-page" aria-label="云账号详情">
+    <PageHeader
+      :title="account ? account.alias : '云账号详情'"
+      back-to="/accounts"
+      back-label="云账号"
+      breadcrumb="账号详情"
+      :show-search-link="true"
+      :show-bell-link="true"
+    >
+      <template v-if="account" #badge>
+        <span class="cp-badge" :class="account.enabled ? 'cp-badge-success' : 'cp-badge-warning'">
+          {{ account.enabled ? '已启用' : '已停用' }}
+        </span>
+      </template>
+
+      <template #actions>
         <button
           type="button"
           class="cp-btn cp-btn-sm"
@@ -448,75 +515,73 @@ onMounted(() => {
           data-testid="account-manual-refresh-btn"
           @click="loadAll(true)"
         >
-          {{ refreshing ? '刷新中…' : '手动刷新' }}
+          <CpIcon name="refresh" :size="16" />
+          <span>{{ refreshing ? '刷新中…' : '手动刷新' }}</span>
         </button>
         <button
           v-if="isAdmin"
           type="button"
-          class="cp-btn cp-btn-sm cp-btn-primary"
+          class="cp-btn cp-btn-primary"
           data-testid="account-full-sync-btn"
           @click="handleSyncRegions(undefined, true)"
         >
-          全区同步对账
+          <CpIcon name="refresh" :size="16" />
+          <span>全区同步对账</span>
         </button>
-        <router-link to="/accounts" class="cp-btn cp-btn-sm">返回列表</router-link>
-      </div>
-    </header>
+      </template>
+
+      <template v-if="account" #below>
+        <div class="cp-account-identity-bar">
+          <span v-if="isAdmin" class="cp-badge">
+            AWS Account：<code class="cp-mono">{{ account.aws_account_id }}</code>
+          </span>
+          <span v-if="account.group_name" class="cp-badge cp-badge-primary">
+            分组：{{ account.group_name }}
+          </span>
+          <span class="cp-field-help cp-num">
+            最近全量同步：{{ formatUtcDateTime(syncStatus?.last_full_sync_at || account.last_synced_at) }}
+          </span>
+        </div>
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" @dismiss="localError = null" />
     <div v-if="notice" class="cp-notice-box cp-notice-success" role="status" data-testid="account-detail-notice">
       {{ notice }}
     </div>
 
-    <div v-if="loading" class="cp-card cp-form-stack" role="status">
-      <div class="cp-skeleton-line" style="width: 60%" />
-      <div class="cp-skeleton-line" style="width: 85%" />
+    <!-- Loading skeleton -->
+    <div v-if="loading" class="cp-form-stack" role="status" aria-label="正在加载云账号详情">
+      <div class="cp-skeleton-card">
+        <div class="cp-skeleton-line" style="width: 45%" />
+        <div class="cp-skeleton-line" style="width: 80%" />
+      </div>
+      <div class="cp-skeleton-card">
+        <div class="cp-skeleton-row" />
+        <div class="cp-skeleton-row" />
+      </div>
     </div>
 
-    <div class="cp-form-stack" v-else-if="account">
+    <div v-else-if="account" class="cp-form-stack">
       <div v-if="!isAdmin" class="cp-notice-box" data-testid="non-admin-account-notice">
         您当前仅可查看已授权的 Lightsail 区域与配额信息；云凭据、9 类 IAM 权限矩阵与用户授权分配仅对超级管理员开放。
       </div>
 
-      <div class="cp-tabs" role="tablist">
+      <!-- Underline Tabs -->
+      <div class="cp-tabs-underline" role="tablist" aria-label="云账号详情分区">
         <button
+          v-for="(t, idx) in availableTabs"
+          :key="t.id"
           type="button"
-          class="cp-tab-btn"
-          :class="{ active: activeTab === 'regions' }"
-          data-testid="tab-regions"
-          @click="activeTab = 'regions'"
+          role="tab"
+          :aria-selected="activeTab === t.id"
+          class="cp-tab-underline"
+          :class="{ 'is-active': activeTab === t.id }"
+          :data-testid="t.testid"
+          @click="activeTab = t.id"
+          @keydown="handleTabKeydown($event, idx)"
         >
-          区域配额与同步进度
-        </button>
-        <button
-          v-if="isAdmin"
-          type="button"
-          class="cp-tab-btn"
-          :class="{ active: activeTab === 'permissions' }"
-          data-testid="tab-permissions"
-          @click="activeTab = 'permissions'"
-        >
-          9 类 IAM 权限检测矩阵
-        </button>
-        <button
-          v-if="isAdmin"
-          type="button"
-          class="cp-tab-btn"
-          :class="{ active: activeTab === 'credentials' }"
-          data-testid="tab-credentials"
-          @click="activeTab = 'credentials'"
-        >
-          凭据管理 ({{ credentials.length }})
-        </button>
-        <button
-          v-if="isAdmin"
-          type="button"
-          class="cp-tab-btn"
-          :class="{ active: activeTab === 'grants' }"
-          data-testid="tab-grants"
-          @click="activeTab = 'grants'"
-        >
-          用户账号授权 ({{ grants.length }})
+          {{ t.label }}
         </button>
       </div>
 
@@ -524,51 +589,70 @@ onMounted(() => {
       <div v-if="activeTab === 'regions'" class="cp-form-stack" data-testid="panel-regions">
         <article v-if="syncStatus" class="cp-card cp-form-stack">
           <div class="cp-access-header" style="align-items: center;">
-            <h2 style="margin: 0; font-size: 16px;">逐区域同步状态与失败重试</h2>
-            <span class="cp-badge" :class="syncStatus.overall_status === 'idle' ? 'cp-badge-success' : 'cp-badge-warning'">
+            <h2 style="margin: 0; font-size: 18px;">逐区域同步状态与失败重试</h2>
+            <span
+              class="cp-badge"
+              :class="syncStatus.overall_status === 'idle' ? 'cp-badge-success' : 'cp-badge-warning'"
+            >
               总体状态：{{ syncStatus.overall_status }}
             </span>
           </div>
 
-          <div class="cp-table-wrap">
-            <table class="cp-table">
-              <thead>
-                <tr>
-                  <th>区域</th>
-                  <th>同步状态</th>
-                  <th>发现实例数</th>
-                  <th>最后成功时间 (UTC)</th>
-                  <th>失败原因</th>
-                  <th v-if="isAdmin">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="reg in syncStatus.regions" :key="reg.region" :data-testid="`sync-region-row-${reg.region}`">
-                  <td><code>{{ reg.region }}</code></td>
-                  <td><span :class="syncProgressBadge(reg.status).cls">{{ syncProgressBadge(reg.status).label }}</span></td>
-                  <td>{{ reg.discovered_instances ?? '—' }}</td>
-                  <td>{{ formatUtcDateTime(reg.last_success_at) }}</td>
-                  <td style="color: var(--cp-danger);">{{ reg.failure_reason || '—' }}</td>
-                  <td v-if="isAdmin">
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm"
-                      :data-testid="`retry-region-sync-${reg.region}`"
-                      @click="handleSyncRegions([reg.region], false)"
-                    >
-                      重试该区同步
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="cp-table-card">
+            <div class="cp-table-wrap">
+              <table class="cp-table">
+                <thead>
+                  <tr>
+                    <th>区域</th>
+                    <th>同步状态</th>
+                    <th>发现实例数</th>
+                    <th>最后成功时间 (UTC)</th>
+                    <th>失败原因</th>
+                    <th v-if="isAdmin">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="reg in syncStatus.regions"
+                    :key="reg.region"
+                    :data-testid="`sync-region-row-${reg.region}`"
+                  >
+                    <td><code class="cp-mono">{{ reg.region }}</code></td>
+                    <td>
+                      <span :class="syncProgressBadge(reg.status).cls">
+                        {{ syncProgressBadge(reg.status).label }}
+                      </span>
+                    </td>
+                    <td class="cp-num">{{ reg.discovered_instances ?? '—' }}</td>
+                    <td class="cp-num">{{ formatUtcDateTime(reg.last_success_at) }}</td>
+                    <td style="color: var(--cp-danger);">{{ reg.failure_reason || '—' }}</td>
+                    <td v-if="isAdmin">
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm"
+                        :data-testid="`retry-region-sync-${reg.region}`"
+                        @click="handleSyncRegions([reg.region], false)"
+                      >
+                        重试该区同步
+                      </button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
 
           <div class="cp-mobile-cards">
             <div v-for="reg in syncStatus.regions" :key="`m:${reg.region}`" class="cp-mobile-card">
               <div class="cp-mobile-card-row">
-                <code>{{ reg.region }}</code>
-                <span :class="syncProgressBadge(reg.status).cls">{{ syncProgressBadge(reg.status).label }}</span>
+                <code class="cp-mono">{{ reg.region }}</code>
+                <span :class="syncProgressBadge(reg.status).cls">
+                  {{ syncProgressBadge(reg.status).label }}
+                </span>
+              </div>
+              <div class="cp-mobile-card-row">
+                <span class="cp-text-muted">发现实例</span>
+                <span class="cp-num">{{ reg.discovered_instances ?? '—' }}</span>
               </div>
               <div v-if="reg.failure_reason" class="cp-field-error">{{ reg.failure_reason }}</div>
               <button
@@ -584,31 +668,50 @@ onMounted(() => {
         </article>
 
         <article class="cp-card cp-form-stack">
-          <h2 style="margin: 0; font-size: 16px;">区域可用区与 AWS 服务配额</h2>
-          <div class="cp-table-wrap">
-            <table class="cp-table">
-              <thead>
-                <tr>
-                  <th>区域</th>
-                  <th>可用区 (AZ)</th>
-                  <th>实例使用 / 云端配额</th>
-                  <th>静态 IP 使用 / 配额</th>
-                  <th>最后同步</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="r in regions" :key="r.region">
-                  <td>
-                    <strong>{{ r.display_name }}</strong>
-                    <div class="cp-field-help"><code>{{ r.region }}</code></div>
-                  </td>
-                  <td>{{ r.availability_zones.join(', ') }}</td>
-                  <td>{{ r.instance_count }} / {{ r.instance_quota ?? '未知' }}</td>
-                  <td>{{ r.static_ip_count }} / {{ r.static_ip_quota ?? '未知' }}</td>
-                  <td>{{ formatUtcDateTime(r.last_synced_at) }}</td>
-                </tr>
-              </tbody>
-            </table>
+          <h2 style="margin: 0; font-size: 18px;">区域可用区与 AWS 服务配额</h2>
+          <div class="cp-table-card">
+            <div class="cp-table-wrap">
+              <table class="cp-table">
+                <thead>
+                  <tr>
+                    <th>区域</th>
+                    <th>可用区 (AZ)</th>
+                    <th>实例使用 / 云端配额</th>
+                    <th>静态 IP 使用 / 配额</th>
+                    <th>最后同步</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="r in regions" :key="r.region">
+                    <td>
+                      <strong>{{ r.display_name }}</strong>
+                      <div class="cp-field-help"><code class="cp-mono">{{ r.region }}</code></div>
+                    </td>
+                    <td>{{ r.availability_zones.join(', ') }}</td>
+                    <td class="cp-num">{{ r.instance_count }} / {{ r.instance_quota ?? '未知' }}</td>
+                    <td class="cp-num">{{ r.static_ip_count }} / {{ r.static_ip_quota ?? '未知' }}</td>
+                    <td class="cp-num">{{ formatUtcDateTime(r.last_synced_at) }}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="cp-mobile-cards">
+            <div v-for="r in regions" :key="`mr:${r.region}`" class="cp-mobile-card">
+              <div class="cp-mobile-card-row">
+                <strong>{{ r.display_name }}</strong>
+                <code class="cp-mono">{{ r.region }}</code>
+              </div>
+              <div class="cp-mobile-card-row">
+                <span class="cp-text-muted">实例 / 配额</span>
+                <span class="cp-num">{{ r.instance_count }} / {{ r.instance_quota ?? '未知' }}</span>
+              </div>
+              <div class="cp-mobile-card-row">
+                <span class="cp-text-muted">静态 IP</span>
+                <span class="cp-num">{{ r.static_ip_count }} / {{ r.static_ip_quota ?? '未知' }}</span>
+              </div>
+            </div>
           </div>
         </article>
       </div>
@@ -622,12 +725,22 @@ onMounted(() => {
       <div v-else-if="activeTab === 'credentials' && isAdmin" class="cp-form-stack" data-testid="panel-credentials">
         <article class="cp-card cp-form-stack">
           <div class="cp-access-header" style="align-items: center;">
-            <h2 style="margin: 0; font-size: 16px;">已绑定云凭据（AES-256-GCM 加密存储）</h2>
+            <h2 style="margin: 0; font-size: 18px;">已绑定云凭据（AES-256-GCM 加密存储）</h2>
             <div class="cp-access-actions">
-              <button type="button" class="cp-btn cp-btn-sm cp-btn-primary" data-testid="add-cred-btn" @click="openAddCredModal">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm cp-btn-primary"
+                data-testid="add-cred-btn"
+                @click="openAddCredModal"
+              >
                 + 新增凭据
               </button>
-              <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" data-testid="delete-account-btn" @click="requestDeleteAccount">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm cp-btn-danger"
+                data-testid="delete-account-btn"
+                @click="requestDeleteAccount"
+              >
                 删除云账号
               </button>
             </div>
@@ -636,74 +749,119 @@ onMounted(() => {
           <div v-if="lastTestResult" class="cp-notice-box cp-notice-primary" data-testid="cred-test-result">
             <strong>最近连接测试结果（{{ formatUtcDateTime(lastTestResult.tested_at) }}）：</strong>
             {{ lastTestResult.valid ? '✓ 身份核验有效' : '✕ 验证失败' }} ·
-            Account: <code>{{ lastTestResult.aws_account_id }}</code> ·
-            Caller ARN: <code>{{ lastTestResult.caller_arn }}</code>
+            Account: <code class="cp-mono">{{ lastTestResult.aws_account_id }}</code> ·
+            Caller ARN: <code class="cp-mono">{{ lastTestResult.caller_arn }}</code>
           </div>
 
-          <div class="cp-table-wrap">
-            <table class="cp-table">
-              <thead>
-                <tr>
-                  <th>标签 / 模式</th>
-                  <th>脱敏身份</th>
-                  <th>状态与版本</th>
-                  <th>最近核验</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="cred in credentials" :key="cred.id" :data-testid="`cred-row-${cred.id}`">
-                  <td>
-                    <strong>{{ cred.label }}</strong>
-                    <div class="cp-field-help">{{ cred.kind }}</div>
-                  </td>
-                  <td><code>{{ cred.masked_identity }}</code></td>
-                  <td>
-                    <span :class="credStatusBadge(cred.status).cls">{{ credStatusBadge(cred.status).label }}</span>
-                    <span class="cp-badge" style="margin-left: 6px;">v{{ cred.version }}</span>
-                  </td>
-                  <td>{{ formatUtcDateTime(cred.last_verified_at) }}</td>
-                  <td>
-                    <div class="cp-row-actions">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-primary"
-                        :disabled="testingCredId === cred.id"
-                        :data-testid="`test-cred-btn-${cred.id}`"
-                        @click="handleTestCredential(cred)"
-                      >
-                        {{ testingCredId === cred.id ? '测试中…' : '测试连接' }}
-                      </button>
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`rotate-cred-btn-${cred.id}`"
-                        @click="openRotateCredModal(cred)"
-                      >
-                        轮换
-                      </button>
-                      <button
-                        v-if="cred.status !== 'disabled'"
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-warning"
-                        :data-testid="`disable-cred-btn-${cred.id}`"
-                        @click="requestDisableCredential(cred)"
-                      >
-                        停用
-                      </button>
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-danger"
-                        :data-testid="`delete-cred-btn-${cred.id}`"
-                        @click="requestDeleteCredential(cred)"
-                      >
-                        删除
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="cp-table-card">
+            <div class="cp-table-wrap">
+              <table class="cp-table">
+                <thead>
+                  <tr>
+                    <th>标签 / 模式</th>
+                    <th>脱敏身份</th>
+                    <th>状态与版本</th>
+                    <th>最近核验</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="cred in credentials" :key="cred.id" :data-testid="`cred-row-${cred.id}`">
+                    <td>
+                      <strong>{{ cred.label }}</strong>
+                      <div class="cp-field-help">{{ cred.kind }}</div>
+                    </td>
+                    <td><code class="cp-mono">{{ cred.masked_identity }}</code></td>
+                    <td>
+                      <span :class="credStatusBadge(cred.status).cls">
+                        {{ credStatusBadge(cred.status).label }}
+                      </span>
+                      <span class="cp-badge cp-num" style="margin-left: 6px;">v{{ cred.version }}</span>
+                    </td>
+                    <td class="cp-num">{{ formatUtcDateTime(cred.last_verified_at) }}</td>
+                    <td>
+                      <div class="cp-row-actions">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-primary"
+                          :disabled="testingCredId === cred.id"
+                          :data-testid="`test-cred-btn-${cred.id}`"
+                          @click="handleTestCredential(cred)"
+                        >
+                          {{ testingCredId === cred.id ? '测试中…' : '测试连接' }}
+                        </button>
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`rotate-cred-btn-${cred.id}`"
+                          @click="openRotateCredModal(cred)"
+                        >
+                          轮换
+                        </button>
+                        <button
+                          v-if="cred.status !== 'disabled'"
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-warning"
+                          :data-testid="`disable-cred-btn-${cred.id}`"
+                          @click="requestDisableCredential(cred)"
+                        >
+                          停用
+                        </button>
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-danger"
+                          :data-testid="`delete-cred-btn-${cred.id}`"
+                          @click="requestDeleteCredential(cred)"
+                        >
+                          删除
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="cp-mobile-cards">
+            <div v-for="cred in credentials" :key="`mc:${cred.id}`" class="cp-mobile-card">
+              <div class="cp-mobile-card-row">
+                <strong>{{ cred.label }}</strong>
+                <span :class="credStatusBadge(cred.status).cls">
+                  {{ credStatusBadge(cred.status).label }}
+                </span>
+              </div>
+              <div><code class="cp-mono">{{ cred.masked_identity }}</code></div>
+              <div class="cp-row-actions">
+                <button
+                  type="button"
+                  class="cp-btn cp-btn-sm cp-btn-primary"
+                  :disabled="testingCredId === cred.id"
+                  @click="handleTestCredential(cred)"
+                >
+                  测试连接
+                </button>
+                <button type="button" class="cp-btn cp-btn-sm" @click="openRotateCredModal(cred)">
+                  轮换
+                </button>
+                <button
+                  v-if="cred.status !== 'disabled'"
+                  type="button"
+                  class="cp-btn cp-btn-sm cp-btn-warning"
+                  @click="requestDisableCredential(cred)"
+                >
+                  停用
+                </button>
+                <button
+                  type="button"
+                  class="cp-btn cp-btn-sm cp-btn-danger"
+                  :data-testid="`mobile-delete-cred-btn-${cred.id}`"
+                  @click="requestDeleteCredential(cred)"
+                >
+                  删除
+                </button>
+              </div>
+            </div>
           </div>
         </article>
       </div>
@@ -711,8 +869,8 @@ onMounted(() => {
       <!-- Tab 4: User Grants -->
       <div v-else-if="activeTab === 'grants' && isAdmin" class="cp-form-stack" data-testid="panel-grants">
         <article class="cp-card cp-form-stack">
-          <h2 style="margin: 0; font-size: 16px;">分配用户云账号使用权与允许区域</h2>
-          <form class="cp-form-stack" @submit.prevent="handleSaveGrant" data-testid="account-grant-form">
+          <h2 style="margin: 0; font-size: 18px;">分配用户云账号使用权与允许区域</h2>
+          <form class="cp-form-stack" data-testid="account-grant-form" @submit.prevent="handleSaveGrant">
             <div class="cp-grid-2">
               <div class="cp-field-group">
                 <label for="grant-user">目标用户 *</label>
@@ -734,13 +892,17 @@ onMounted(() => {
             <div class="cp-field-group">
               <label>允许使用的区域</label>
               <div class="cp-chip-list">
-                <label v-for="reg in COMMON_LIGHTSAIL_REGIONS" :key="reg.id" class="cp-check-label" style="font-weight: 400;">
+                <label
+                  v-for="reg in COMMON_LIGHTSAIL_REGIONS"
+                  :key="reg.id"
+                  class="cp-check-label cp-grant-region-pill"
+                >
                   <input
                     type="checkbox"
                     :checked="grantForm.allowed_regions.includes(reg.id)"
                     @change="toggleGrantRegion(reg.id)"
                   />
-                  <span>{{ reg.id }}</span>
+                  <span class="cp-mono">{{ reg.id }}</span>
                 </label>
               </div>
             </div>
@@ -756,35 +918,50 @@ onMounted(() => {
             </div>
           </form>
 
-          <div class="cp-table-wrap" style="margin-top: 12px;">
-            <table class="cp-table">
-              <thead>
-                <tr>
-                  <th>用户</th>
-                  <th>允许区域</th>
-                  <th>可创建实例</th>
-                  <th>更新时间</th>
-                  <th>操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="g in grants" :key="g.user_id">
-                  <td><strong>{{ usernameForId(g.user_id) }}</strong></td>
-                  <td>{{ g.allowed_regions.join(', ') || '无' }}</td>
-                  <td>{{ g.can_create ? '✓ 允许' : '✕ 仅查看/操作已有' }}</td>
-                  <td>{{ formatUtcDateTime(g.updated_at) }}</td>
-                  <td>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-danger"
-                      @click="requestRevokeGrant(g)"
-                    >
-                      撤销授权
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
+          <div class="cp-table-card" style="margin-top: 12px;">
+            <div class="cp-table-wrap">
+              <table class="cp-table">
+                <thead>
+                  <tr>
+                    <th>用户</th>
+                    <th>允许区域</th>
+                    <th>可创建实例</th>
+                    <th>更新时间</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="g in grants" :key="g.user_id">
+                    <td><strong>{{ usernameForId(g.user_id) }}</strong></td>
+                    <td>{{ g.allowed_regions.join(', ') || '无' }}</td>
+                    <td>{{ g.can_create ? '✓ 允许' : '✕ 仅查看/操作已有' }}</td>
+                    <td class="cp-num">{{ formatUtcDateTime(g.updated_at) }}</td>
+                    <td>
+                      <button
+                        type="button"
+                        class="cp-btn cp-btn-sm cp-btn-danger"
+                        @click="requestRevokeGrant(g)"
+                      >
+                        撤销授权
+                      </button>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="cp-mobile-cards">
+            <div v-for="g in grants" :key="`mg:${g.user_id}`" class="cp-mobile-card">
+              <div class="cp-mobile-card-row">
+                <strong>{{ usernameForId(g.user_id) }}</strong>
+                <span class="cp-badge">{{ g.can_create ? '可创建' : '只读/已有' }}</span>
+              </div>
+              <div class="cp-field-help">区域：{{ g.allowed_regions.join(', ') || '无' }}</div>
+              <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" @click="requestRevokeGrant(g)">
+                撤销授权
+              </button>
+            </div>
           </div>
         </article>
       </div>
@@ -795,7 +972,7 @@ onMounted(() => {
       :open="credModalOpen"
       :title="credModalMode === 'rotate' ? '轮换云账号凭据（需核验账号 ID 一致）' : '新增云账号凭据'"
       :wide="true"
-      @close="credModalOpen = false"
+      @close="closeCredModal"
     >
       <form class="cp-form-stack" @submit.prevent="handleSaveCredential">
         <CredentialFormFields
@@ -805,7 +982,7 @@ onMounted(() => {
           id-prefix="detail-cred"
         />
         <div class="cp-access-actions" style="justify-content: flex-end;">
-          <button type="button" class="cp-btn" @click="credModalOpen = false">取消</button>
+          <button type="button" class="cp-btn" @click="closeCredModal">取消</button>
           <button type="submit" class="cp-btn cp-btn-primary" :disabled="credBusy" data-testid="save-cred-btn">
             {{ credBusy ? '提交中…' : '验证身份并保存（需重认证）' }}
           </button>
@@ -828,3 +1005,20 @@ onMounted(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.cp-account-identity-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.cp-grant-region-pill {
+  padding: 6px 10px;
+  border: 1px solid var(--cp-border);
+  border-radius: 10px;
+  background: var(--cp-surface-muted);
+  font-weight: 500;
+}
+</style>

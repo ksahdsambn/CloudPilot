@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ApiError, type ApiSchemas } from '@/api/client'
-import { announceStatus, useAuthStore } from '@/shell/authStore'
+import CpIcon from '@/components/CpIcon.vue'
+import { announceStatus, markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import DnsNavTabs from '../components/DnsNavTabs.vue'
 import IntegrationsModal from '../components/IntegrationsModal.vue'
 import { integrationsApi } from '../api'
 import '../integrations.css'
 import {
+  copyToClipboard,
   DNS_PROPAGATION_META,
   DNS_RECORD_STATUS_META,
   DNS_SYNC_STATUS_META,
@@ -27,9 +30,10 @@ const auth = useAuthStore()
 const canWrite = computed(() => !auth.isReadonly.value)
 
 const loading = ref(true)
-const updatedAt = ref<string | null>(null)
+const refreshing = ref(false)
 const localError = ref<ApiError | null>(null)
 const notice = ref('')
+let loadSeq = 0
 
 const bindings = ref<DnsBinding[]>([])
 const zones = ref<ApiSchemas['DnsZone'][]>([])
@@ -40,6 +44,8 @@ const zoneFilter = ref(typeof route.query.zone_id === 'string' ? route.query.zon
 const statusFilter = ref<'' | DnsBinding['status']>('')
 const modeFilter = ref<'' | DnsBinding['record_mode']>('')
 const syncingId = ref<string | null>(null)
+const copiedId = ref<string | null>(null)
+let copyTimer: ReturnType<typeof setTimeout> | null = null
 
 // Create / Edit modal
 const modalOpen = ref(false)
@@ -103,38 +109,83 @@ function zoneNameFor(zoneId: string): string {
   return zoneMap.value.get(zoneId)?.zone_name ?? zoneId
 }
 
+function instanceFor(instanceId: string): ApiSchemas['InstanceSummary'] | undefined {
+  return instanceMap.value.get(instanceId)
+}
+
 function instanceLabelFor(instanceId: string): string {
-  const inst = instanceMap.value.get(instanceId)
+  const inst = instanceFor(instanceId)
   if (!inst) return instanceId
-  const ips = [inst.public_ipv4, inst.ipv6_addresses?.[0]].filter(Boolean).join(' / ')
-  return ips ? `${inst.alias} (${ips})` : inst.alias
+  return inst.alias || inst.cloud_name
+}
+
+function expectedIpsFor(b: DnsBinding): string[] {
+  const inst = instanceFor(b.instance_id)
+  if (!inst) return []
+  const ips: string[] = []
+  if (b.record_mode !== 'aaaa_only' && inst.public_ipv4) {
+    ips.push(`A: ${inst.public_ipv4}`)
+  }
+  if (b.record_mode !== 'a_only' && inst.ipv6_addresses?.length) {
+    ips.push(`AAAA: ${inst.ipv6_addresses[0]}`)
+  }
+  return ips
+}
+
+function isConflictBinding(b: DnsBinding): boolean {
+  return (
+    b.status === 'conflict' ||
+    b.sync_status === 'conflict' ||
+    b.a_status === 'conflict' ||
+    b.aaaa_status === 'conflict'
+  )
 }
 
 function selectedZone(): ApiSchemas['DnsZone'] | undefined {
   return zoneMap.value.get(form.zone_id)
 }
 
-async function loadData() {
-  loading.value = true
+async function handleCopyFqdn(b: DnsBinding) {
+  const ok = await copyToClipboard(b.fqdn)
+  if (!ok) return
+  copiedId.value = b.id
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    copiedId.value = null
+  }, 1500)
+}
+
+async function loadData(isRefresh = false) {
+  const seq = ++loadSeq
+  if (isRefresh && bindings.value.length > 0) {
+    refreshing.value = true
+  } else {
+    loading.value = true
+  }
   localError.value = null
   try {
     const [bRes, zRes] = await Promise.all([
       integrationsApi.listDnsBindings({ limit: 100, sort_by: 'fqdn', sort_dir: 'asc' }),
       integrationsApi.listDnsZones({ limit: 100 }),
     ])
+    if (seq !== loadSeq) return
     bindings.value = bRes.items
     zones.value = zRes.items
     try {
       const iRes = await integrationsApi.listInstances({ limit: 100 })
-      instances.value = iRes.items
+      if (seq === loadSeq) instances.value = iRes.items
     } catch {
       // Optional enrichment
     }
-    updatedAt.value = new Date().toISOString()
+    markDataFresh()
   } catch (err) {
+    if (seq !== loadSeq) return
     if (err instanceof ApiError) localError.value = err
   } finally {
-    loading.value = false
+    if (seq === loadSeq) {
+      loading.value = false
+      refreshing.value = false
+    }
   }
 }
 
@@ -224,6 +275,7 @@ async function handleSaveBinding() {
       bindings.value = [...bindings.value, created]
       notice.value = `已创建 DDNS 绑定「${created.fqdn}」并排队同步。`
     }
+    markDataFresh()
     announceStatus(notice.value, 'polite')
     modalOpen.value = false
   } catch (err) {
@@ -269,30 +321,42 @@ async function confirmDeleteBinding() {
   }
 }
 
+function clearFilters() {
+  searchQuery.value = ''
+  zoneFilter.value = ''
+  statusFilter.value = ''
+  modeFilter.value = ''
+}
+
 onMounted(() => {
-  void loadData()
+  void loadData(false)
+})
+
+onBeforeUnmount(() => {
+  if (copyTimer) clearTimeout(copyTimer)
 })
 </script>
 
 <template>
-  <section class="cp-int-page" data-testid="dns-bindings-view">
-    <header class="cp-int-header">
-      <div class="cp-int-title-group">
-        <DataFreshnessBadge :updated-at="updatedAt" label="DDNS 同步刷新" />
-        <h1>DDNS 绑定列表</h1>
-        <p class="cp-int-subtitle">
-          管理实例/静态 IP 到 FQDN 的 A（IPv4）、AAAA（IPv6）独立或双栈映射，实时跟踪 API 回读与 DNS 传播状态。
-        </p>
-      </div>
-      <div class="cp-int-actions">
+  <section class="cp-page" data-testid="dns-bindings-view">
+    <PageHeader
+      title="DDNS 绑定列表"
+      :count="filteredBindings.length"
+      :count-label="`共 ${filteredBindings.length} 条 DDNS 绑定`"
+      subtitle="管理实例/静态 IP 到 FQDN 的 A（IPv4）、AAAA（IPv6）独立或双栈映射，实时跟踪 API 回读与 DNS 传播状态。"
+      show-bell-link
+    >
+      <template #actions>
         <button
           type="button"
           class="cp-btn"
           data-testid="refresh-dns-bindings-btn"
-          :disabled="loading"
-          @click="loadData"
+          :disabled="loading || refreshing"
+          :aria-busy="refreshing"
+          @click="loadData(true)"
         >
-          ↻ 刷新
+          <CpIcon name="refresh" :size="16" />
+          <span>{{ refreshing ? '刷新中…' : '刷新' }}</span>
         </button>
         <DisabledActionHint
           id="create-dns-binding-hint"
@@ -302,23 +366,26 @@ onMounted(() => {
           <template #default="{ describedBy, title, disabled }">
             <button
               type="button"
-              class="cp-btn cp-btn-primary"
+              class="cp-btn cp-btn-hero cp-btn-primary"
               data-testid="open-create-dns-binding-btn"
               :disabled="disabled"
               :aria-describedby="describedBy"
               :title="title"
               @click="openCreateModal"
             >
-              + 新增 DDNS 绑定
+              <CpIcon name="plus" :size="18" />
+              <span>新增 DDNS 绑定</span>
             </button>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
 
-    <DnsNavTabs />
+      <template #below>
+        <DnsNavTabs />
+      </template>
+    </PageHeader>
 
-    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadData" />
+    <ErrorBanner :error="localError" allow-retry @dismiss="localError = null" @retry="loadData(true)" />
 
     <div
       v-if="conflictBindings.length > 0"
@@ -328,7 +395,7 @@ onMounted(() => {
       data-testid="dns-conflicts-warning-banner"
     >
       <strong>⚠ 检测到 {{ conflictBindings.length }} 条 DDNS 绑定存在外部 DNS 记录冲突：</strong>
-      系统已自动暂停覆写远端记录以防误伤非受管成员。请点击对应绑定的「同步详情/冲突」进行差异对比与人工裁决。
+      系统已自动暂停覆写远端记录以防误伤非受管成员。请点击对应绑定的「冲突裁决」进行差异对比与人工裁决。
     </div>
 
     <div v-if="notice" class="cp-notice-box cp-notice-success" role="status" aria-live="polite" data-testid="dns-bindings-notice">
@@ -379,157 +446,193 @@ onMounted(() => {
       </div>
     </div>
 
-    <div v-if="loading" class="cp-card" aria-busy="true" data-testid="dns-bindings-loading">
-      <div class="cp-skeleton-line" style="width: 45%; margin-bottom: 10px" />
-      <div class="cp-skeleton-line" style="width: 90%; margin-bottom: 8px" />
-      <div class="cp-skeleton-line" style="width: 80%" />
+    <div v-if="loading" class="cp-table-card" style="padding: 20px" aria-busy="true" data-testid="dns-bindings-loading">
+      <div class="cp-skeleton-line" style="width: 45%; margin-bottom: 12px" />
+      <div class="cp-skeleton-row" style="margin-bottom: 10px" />
+      <div class="cp-skeleton-row" />
     </div>
 
-    <div v-else-if="filteredBindings.length === 0" class="cp-card cp-empty-state" data-testid="dns-bindings-empty">
-      <p>暂无符合条件的 DDNS 绑定记录。</p>
-      <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="openCreateModal">
-        创建首条 DDNS 绑定
-      </button>
-    </div>
+    <EmptyState
+      v-else-if="filteredBindings.length === 0"
+      icon="dns"
+      :title="searchQuery || zoneFilter || statusFilter || modeFilter ? '没有符合筛选条件的 DDNS 绑定' : '暂无 DDNS 绑定记录'"
+      :description="
+        searchQuery || zoneFilter || statusFilter || modeFilter
+          ? '尝试清空或调整筛选条件查看所有记录。'
+          : '创建实例与授权域名的 DDNS 绑定后，系统将自动维护 A / AAAA 记录与回读核验。'
+      "
+      data-testid="dns-bindings-empty"
+    >
+      <template #actions>
+        <button
+          v-if="searchQuery || zoneFilter || statusFilter || modeFilter"
+          type="button"
+          class="cp-btn"
+          @click="clearFilters"
+        >
+          清除筛选
+        </button>
+        <button v-if="canWrite" type="button" class="cp-btn cp-btn-primary" @click="openCreateModal">
+          创建首条 DDNS 绑定
+        </button>
+      </template>
+    </EmptyState>
 
     <template v-else>
-      <div class="cp-card cp-table-wrap">
-        <table class="cp-table" aria-label="DDNS 绑定列表">
-          <thead>
-            <tr>
-              <th>FQDN / 区域</th>
-              <th>绑定实例 (v4 / v6)</th>
-              <th>协议与配置</th>
-              <th>A / AAAA 独立状态</th>
-              <th>同步与传播状态</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="b in filteredBindings" :key="b.id" :data-testid="`dns-binding-row-${b.id}`">
-              <td>
-                <RouterLink :to="`/dns/bindings/${b.id}`" style="font-weight: 700; color: var(--cp-primary)">
-                  {{ b.fqdn }}
-                </RouterLink>
-                <div class="cp-field-help">区域：{{ zoneNameFor(b.zone_id) }} · v{{ b.version }}</div>
-              </td>
-              <td>
-                <span>{{ instanceLabelFor(b.instance_id) }}</span>
-                <div class="cp-field-help">ID: <code>{{ b.instance_id }}</code></div>
-              </td>
-              <td>
-                <div class="cp-chip-list">
-                  <span class="cp-badge">{{ RECORD_MODE_LABELS[b.record_mode] }}</span>
-                  <span class="cp-badge">TTL {{ b.ttl }}s</span>
-                  <span v-if="b.dns_group" class="cp-badge">分组 {{ b.dns_group }}</span>
-                  <span v-if="b.cloudflare_proxied" class="cp-badge cp-badge-warning">CF Proxied</span>
-                </div>
-              </td>
-              <td>
-                <div class="cp-chip-list">
-                  <span
-                    :class="DNS_RECORD_STATUS_META[b.a_status ?? 'none'].badgeClass"
-                    :data-testid="`binding-a-status-${b.id}`"
-                  >
-                    A: {{ DNS_RECORD_STATUS_META[b.a_status ?? 'none'].label }}
-                  </span>
-                  <span
-                    :class="DNS_RECORD_STATUS_META[b.aaaa_status ?? 'none'].badgeClass"
-                    :data-testid="`binding-aaaa-status-${b.id}`"
-                  >
-                    AAAA: {{ DNS_RECORD_STATUS_META[b.aaaa_status ?? 'none'].label }}
-                  </span>
-                </div>
-              </td>
-              <td>
-                <div class="cp-chip-list">
-                  <span :class="DNS_SYNC_STATUS_META[b.status].badgeClass" :data-testid="`binding-sync-status-${b.id}`">
-                    {{ DNS_SYNC_STATUS_META[b.status].icon }} {{ DNS_SYNC_STATUS_META[b.status].label }}
-                  </span>
-                  <span :class="DNS_PROPAGATION_META[b.propagation_status].badgeClass">
-                    {{ DNS_PROPAGATION_META[b.propagation_status].label }}
-                  </span>
-                </div>
-                <div class="cp-field-help">最近同步：{{ formatUtcDateTime(b.last_synced_at) }}</div>
-              </td>
-              <td>
-                <div class="cp-row-actions">
-                  <RouterLink
-                    :to="`/dns/bindings/${b.id}`"
-                    class="cp-btn cp-btn-sm"
-                    :class="{ 'cp-btn-warning': b.status === 'conflict' || b.sync_status === 'conflict' }"
-                    :data-testid="`detail-dns-binding-${b.id}`"
-                  >
-                    {{ b.status === 'conflict' ? '冲突裁决' : '同步详情' }}
-                  </RouterLink>
-                  <DisabledActionHint
-                    :id="`sync-binding-hint-${b.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`sync-dns-binding-${b.id}`"
-                        :disabled="disabled || syncingId === b.id"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="handleSyncBinding(b)"
-                      >
-                        {{ syncingId === b.id ? '同步中…' : '立即同步' }}
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                  <DisabledActionHint
-                    :id="`edit-binding-hint-${b.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm"
-                        :data-testid="`edit-dns-binding-${b.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="openEditModal(b)"
-                      >
-                        编辑
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                  <DisabledActionHint
-                    :id="`delete-binding-hint-${b.id}`"
-                    :disabled="!canWrite"
-                    reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
-                  >
-                    <template #default="{ describedBy, title, disabled }">
-                      <button
-                        type="button"
-                        class="cp-btn cp-btn-sm cp-btn-danger"
-                        :data-testid="`delete-dns-binding-${b.id}`"
-                        :disabled="disabled"
-                        :aria-describedby="describedBy"
-                        :title="title"
-                        @click="deleteTarget = b"
-                      >
-                        解绑
-                      </button>
-                    </template>
-                  </DisabledActionHint>
-                </div>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="cp-table-card">
+        <div class="cp-table-wrap">
+          <table class="cp-table" aria-label="DDNS 绑定列表">
+            <thead>
+              <tr>
+                <th>记录名称 (FQDN / 区域)</th>
+                <th>目标实例与期望 IP</th>
+                <th>协议与配置</th>
+                <th>回读与 A / AAAA 状态</th>
+                <th>同步与传播状态</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="b in filteredBindings" :key="b.id" :data-testid="`dns-binding-row-${b.id}`">
+                <td>
+                  <div class="cp-int-fqdn-cell">
+                    <RouterLink :to="`/dns/bindings/${b.id}`" class="cp-int-fqdn-link">
+                      {{ b.fqdn }}
+                    </RouterLink>
+                    <button
+                      type="button"
+                      class="cp-int-copy-btn"
+                      :aria-label="`复制域名 ${b.fqdn}`"
+                      :title="copiedId === b.id ? '已复制' : '复制域名'"
+                      :data-testid="`copy-binding-fqdn-${b.id}`"
+                      @click="handleCopyFqdn(b)"
+                    >
+                      <CpIcon :name="copiedId === b.id ? 'check' : 'copy'" :size="14" />
+                    </button>
+                  </div>
+                  <div class="cp-field-help">区域：{{ zoneNameFor(b.zone_id) }} · v{{ b.version }}</div>
+                </td>
+                <td>
+                  <div class="cp-int-instance-name">{{ instanceLabelFor(b.instance_id) }}</div>
+                  <div v-if="expectedIpsFor(b).length > 0" class="cp-chip-list" style="margin-top: 4px">
+                    <code v-for="ip in expectedIpsFor(b)" :key="ip" class="cp-int-ip-chip cp-num">{{ ip }}</code>
+                  </div>
+                  <div class="cp-field-help">ID: <code>{{ b.instance_id }}</code></div>
+                </td>
+                <td>
+                  <div class="cp-chip-list">
+                    <span class="cp-badge">{{ RECORD_MODE_LABELS[b.record_mode] }}</span>
+                    <span class="cp-badge cp-num">TTL {{ b.ttl }}s</span>
+                    <span v-if="b.dns_group" class="cp-badge">分组 {{ b.dns_group }}</span>
+                    <span v-if="b.cloudflare_proxied" class="cp-badge cp-badge-warning">CF Proxied</span>
+                  </div>
+                </td>
+                <td>
+                  <div class="cp-chip-list">
+                    <span
+                      :class="DNS_RECORD_STATUS_META[b.a_status ?? 'none'].badgeClass"
+                      :data-testid="`binding-a-status-${b.id}`"
+                    >
+                      A: {{ DNS_RECORD_STATUS_META[b.a_status ?? 'none'].label }}
+                    </span>
+                    <span
+                      :class="DNS_RECORD_STATUS_META[b.aaaa_status ?? 'none'].badgeClass"
+                      :data-testid="`binding-aaaa-status-${b.id}`"
+                    >
+                      AAAA: {{ DNS_RECORD_STATUS_META[b.aaaa_status ?? 'none'].label }}
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <div class="cp-chip-list">
+                    <span :class="DNS_SYNC_STATUS_META[b.status].badgeClass" :data-testid="`binding-sync-status-${b.id}`">
+                      {{ DNS_SYNC_STATUS_META[b.status].icon }} {{ DNS_SYNC_STATUS_META[b.status].label }}
+                    </span>
+                    <span :class="DNS_PROPAGATION_META[b.propagation_status].badgeClass">
+                      {{ DNS_PROPAGATION_META[b.propagation_status].label }}
+                    </span>
+                  </div>
+                  <div class="cp-field-help cp-num">最近同步：{{ formatUtcDateTime(b.last_synced_at) }}</div>
+                </td>
+                <td>
+                  <div class="cp-row-actions">
+                    <RouterLink
+                      :to="`/dns/bindings/${b.id}`"
+                      class="cp-btn cp-btn-sm"
+                      :class="{ 'cp-btn-warning': isConflictBinding(b) }"
+                      :data-testid="`detail-dns-binding-${b.id}`"
+                    >
+                      {{ isConflictBinding(b) ? '冲突裁决' : '同步详情' }}
+                    </RouterLink>
+                    <DisabledActionHint
+                      :id="`sync-binding-hint-${b.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`sync-dns-binding-${b.id}`"
+                          :disabled="disabled || syncingId === b.id"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="handleSyncBinding(b)"
+                        >
+                          {{ syncingId === b.id ? '同步中…' : '立即同步' }}
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                    <DisabledActionHint
+                      :id="`edit-binding-hint-${b.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm"
+                          :data-testid="`edit-dns-binding-${b.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="openEditModal(b)"
+                        >
+                          编辑
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                    <DisabledActionHint
+                      :id="`delete-binding-hint-${b.id}`"
+                      :disabled="!canWrite"
+                      reason-code="READONLY_OR_INSUFFICIENT_SCOPE"
+                    >
+                      <template #default="{ describedBy, title, disabled }">
+                        <button
+                          type="button"
+                          class="cp-btn cp-btn-sm cp-btn-danger"
+                          :data-testid="`delete-dns-binding-${b.id}`"
+                          :disabled="disabled"
+                          :aria-describedby="describedBy"
+                          :title="title"
+                          @click="deleteTarget = b"
+                        >
+                          解绑
+                        </button>
+                      </template>
+                    </DisabledActionHint>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <div class="cp-mobile-cards" aria-label="DDNS 绑定卡片列表">
         <article v-for="b in filteredBindings" :key="`m-${b.id}`" class="cp-mobile-card">
           <div class="cp-mobile-card-row">
-            <RouterLink :to="`/dns/bindings/${b.id}`" style="font-weight: 700; color: var(--cp-primary)">
+            <RouterLink :to="`/dns/bindings/${b.id}`" class="cp-int-fqdn-link">
               {{ b.fqdn }}
             </RouterLink>
             <span :class="DNS_SYNC_STATUS_META[b.status].badgeClass">
@@ -537,24 +640,34 @@ onMounted(() => {
             </span>
           </div>
           <div class="cp-mobile-card-row">
-            <span>实例</span>
+            <span class="cp-text-muted">目标实例</span>
             <span>{{ instanceLabelFor(b.instance_id) }}</span>
           </div>
+          <div v-if="expectedIpsFor(b).length > 0" class="cp-mobile-card-row">
+            <span class="cp-text-muted">期望 IP</span>
+            <code class="cp-num">{{ expectedIpsFor(b).join(' · ') }}</code>
+          </div>
           <div class="cp-mobile-card-row">
-            <span>A / AAAA</span>
+            <span class="cp-text-muted">A / AAAA</span>
             <span>
               A:{{ DNS_RECORD_STATUS_META[b.a_status ?? 'none'].label }} · AAAA:{{ DNS_RECORD_STATUS_META[b.aaaa_status ?? 'none'].label }}
             </span>
           </div>
           <div class="cp-row-actions">
-            <RouterLink :to="`/dns/bindings/${b.id}`" class="cp-btn cp-btn-sm">同步详情</RouterLink>
+            <RouterLink
+              :to="`/dns/bindings/${b.id}`"
+              class="cp-btn cp-btn-sm"
+              :class="{ 'cp-btn-warning': isConflictBinding(b) }"
+            >
+              {{ isConflictBinding(b) ? '冲突裁决' : '同步详情' }}
+            </RouterLink>
             <button
               type="button"
               class="cp-btn cp-btn-sm"
               :disabled="!canWrite || syncingId === b.id"
               @click="handleSyncBinding(b)"
             >
-              立即同步
+              {{ syncingId === b.id ? '同步中…' : '立即同步' }}
             </button>
           </div>
         </article>
@@ -702,3 +815,57 @@ onMounted(() => {
     />
   </section>
 </template>
+
+<style scoped>
+.cp-int-fqdn-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.cp-int-fqdn-link {
+  font-weight: 700;
+  color: var(--cp-primary);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.cp-int-fqdn-link:hover {
+  text-decoration: underline;
+}
+
+.cp-int-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cp-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.cp-int-copy-btn:hover {
+  background: var(--cp-surface-hover);
+  color: var(--cp-primary);
+}
+
+.cp-int-instance-name {
+  font-weight: 600;
+  color: var(--cp-text);
+}
+
+.cp-int-ip-chip {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 8px;
+  background: var(--cp-surface-muted);
+  border: 1px solid var(--cp-border);
+  color: var(--cp-text-secondary);
+}
+</style>

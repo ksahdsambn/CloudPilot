@@ -366,6 +366,7 @@ function computePenalty(grid: number[][], size: number): number {
 }
 
 export function buildQrSvg(text: string, sizePx = 184): string | null {
+  if (!text || !text.trim()) return null
   const bytes = new TextEncoder().encode(text)
   const spec = chooseVersion(bytes.length)
   if (!spec) return null

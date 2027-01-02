@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { ApiError } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -30,13 +31,15 @@ const showRetry = computed(() => Boolean(props.error && (props.error.retryable |
     aria-live="assertive"
     data-testid="global-error-banner"
   >
+    <div class="cp-error-icon" aria-hidden="true">
+      <CpIcon name="warning" :size="18" />
+    </div>
     <div class="cp-error-content">
       <strong class="cp-error-title">
-        <span aria-hidden="true">⚠</span>
         操作失败（{{ error.code }}）
       </strong>
       <p class="cp-error-message">{{ error.message }}</p>
-      <p class="cp-error-meta">
+      <p v-if="error.requestId || error.retryAfterSeconds" class="cp-error-meta">
         <span v-if="error.requestId" data-testid="error-request-id">
           Request ID：<code>{{ error.requestId }}</code>
         </span>
@@ -77,32 +80,52 @@ const showRetry = computed(() => Boolean(props.error && (props.error.retryable |
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  padding: 12px 16px;
-  margin-bottom: 16px;
-  background: var(--cp-danger-bg);
-  border: 1px solid var(--cp-danger-border);
-  border-radius: var(--cp-radius);
-  color: var(--cp-danger);
+  padding: 14px 16px;
+  margin-bottom: 18px;
+  background: var(--cp-danger-bg, #FFF0F1);
+  border: 1px solid rgba(180, 35, 46, 0.28);
+  border-radius: var(--cp-radius-sm, 12px);
+  color: var(--cp-danger, #B4232E);
 }
+
+.cp-error-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(180, 35, 46, 0.1);
+  color: var(--cp-danger, #B4232E);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
 .cp-error-content {
   flex: 1;
   min-width: 200px;
 }
+
 .cp-error-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  margin-bottom: 3px;
 }
+
 .cp-error-message,
 .cp-error-meta {
   margin: 0;
   font-size: 13px;
+  line-height: 20px;
 }
+
 .cp-error-meta {
   margin-top: 4px;
-  color: var(--cp-text);
+  color: var(--cp-text-secondary, #303B50);
+  font-variant-numeric: tabular-nums;
 }
+
 .cp-error-actions {
   display: inline-flex;
   align-items: center;

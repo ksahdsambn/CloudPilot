@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ApiError, type ApiSchemas } from '@/api/client'
+import CpIcon from '@/components/CpIcon.vue'
 import { markDataFresh, useAuthStore } from '@/shell/authStore'
 import ConfirmDangerModal from '@/shell/ConfirmDangerModal.vue'
-import DataFreshnessBadge from '@/shell/DataFreshnessBadge.vue'
 import DisabledActionHint from '@/shell/DisabledActionHint.vue'
+import EmptyState from '@/shell/EmptyState.vue'
 import ErrorBanner from '@/shell/ErrorBanner.vue'
+import PageHeader from '@/shell/PageHeader.vue'
 import ComputeModal from '../components/ComputeModal.vue'
+import { getInstanceRegionLabel } from '../components/instanceCard'
 import { computeApi } from '../api'
 import { COMMON_LIGHTSAIL_REGIONS, downloadTextFile, formatUtcDateTime } from '../helpers'
 import '../compute.css'
@@ -66,6 +69,19 @@ const importBusy = ref(false)
 const deleteOpen = ref(false)
 const deleteTarget = ref<ApiSchemas['LaunchTemplate'] | null>(null)
 const deleteBusy = ref(false)
+
+const currentPageNumber = computed(() => cursorHistory.value.length + 1)
+
+function bundleSpecsSummary(bundleId: string): string {
+  const b = bundles.value.find((item) => item.bundle_id === bundleId)
+  if (!b) return bundleId
+  return `${b.cpu_count}C / ${b.ram_size_gb}G / ${b.disk_size_gb}GB`
+}
+
+function blueprintLabel(blueprintId: string): string {
+  const bp = blueprints.value.find((item) => item.blueprint_id === blueprintId)
+  return bp ? bp.name : blueprintId
+}
 
 async function loadTemplates(cursor?: string, isManualRefresh = false) {
   if (isManualRefresh) refreshing.value = true
@@ -278,22 +294,34 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="cp-compute-page" data-testid="templates-view">
-    <header class="cp-compute-header">
-      <div class="cp-compute-title-group">
-        <h1>启动模板库</h1>
-        <p class="cp-compute-subtitle">
-          版本化实例启动模板管理；启动脚本加密存储后仅显示 SHA-256 哈希，永不回显明文。
-        </p>
-      </div>
-      <div class="cp-compute-actions">
-        <DataFreshnessBadge :updated-at="updatedAt" label="模板列表" />
-        <button type="button" class="cp-btn cp-btn-sm" :disabled="refreshing" @click="loadTemplates(currentCursor, true)">
-          {{ refreshing ? '刷新中…' : '↻ 刷新' }}
+  <div class="cp-page cp-compute-page" data-testid="templates-view">
+    <PageHeader
+      title="启动模板库"
+      :count="pagination.total_count ?? templates.length"
+      subtitle="版本化实例启动模板管理；启动脚本加密存储后仅显示 SHA-256 哈希，永不回显明文。"
+      show-bell-link
+    >
+      <template #actions>
+        <button
+          type="button"
+          class="cp-btn cp-btn-icon"
+          :disabled="refreshing"
+          aria-label="刷新模板列表"
+          @click="loadTemplates(currentCursor, true)"
+        >
+          <CpIcon name="refresh" :size="18" />
         </button>
-        <button type="button" class="cp-btn cp-btn-sm" data-testid="export-templates-btn" @click="handleExportTemplates">
-          导出配置 JSON
+
+        <button
+          type="button"
+          class="cp-btn"
+          data-testid="export-templates-btn"
+          @click="handleExportTemplates"
+        >
+          <CpIcon name="download" :size="16" />
+          <span>导出 JSON</span>
         </button>
+
         <DisabledActionHint
           id="tpl-write-hint"
           :disabled="!canWrite"
@@ -303,27 +331,29 @@ onMounted(() => {
             <div class="cp-row-actions" :aria-describedby="describedBy">
               <button
                 type="button"
-                class="cp-btn cp-btn-sm"
+                class="cp-btn"
                 :disabled="disabled"
                 data-testid="open-import-template-btn"
                 @click="importOpen = true"
               >
-                导入 JSON
+                <CpIcon name="upload" :size="16" />
+                <span>导入 JSON</span>
               </button>
               <button
                 type="button"
-                class="cp-btn cp-btn-primary"
+                class="cp-btn cp-btn-primary cp-btn-hero"
                 :disabled="disabled"
                 data-testid="create-template-btn"
                 @click="openCreateModal"
               >
-                ＋ 新建启动模板
+                <CpIcon name="plus" :size="18" />
+                <span>新建启动模板</span>
               </button>
             </div>
           </template>
         </DisabledActionHint>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <ErrorBanner :error="localError" :allow-retry="Boolean(localError?.retryable)" @retry="loadTemplates(currentCursor, true)" @dismiss="localError = null" />
 
@@ -331,121 +361,141 @@ onMounted(() => {
       {{ notice }}
     </div>
 
-    <section class="cp-card" aria-label="启动模板列表">
-      <div v-if="loading" class="cp-loading-box" role="status">正在加载启动模板…</div>
-      <div v-else-if="templates.length === 0" class="cp-empty-state" data-testid="templates-empty">
-        暂无启动模板。
+    <div v-if="loading" class="cp-skeleton-grid" role="status" aria-label="正在加载启动模板">
+      <div v-for="n in 3" :key="n" class="cp-skeleton-card">
+        <div class="cp-skeleton-line" style="width: 60%; height: 22px;" />
+        <div class="cp-skeleton-row" />
       </div>
-      <template v-else>
-        <div class="cp-table-wrap">
-          <table class="cp-table" data-testid="templates-table">
-            <thead>
-              <tr>
-                <th>模板名称 / 版本</th>
-                <th>账号与区域</th>
-                <th>镜像 / 套餐 / 网络</th>
-                <th>启动脚本脱敏摘要</th>
-                <th>授权用户</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="tpl in templates" :key="tpl.id" :data-testid="`template-row-${tpl.id}`">
-                <td>
-                  <strong>{{ tpl.name }}</strong>
-                  <div class="cp-field-help">v{{ tpl.version }} · <code>{{ tpl.id }}</code></div>
-                  <div class="cp-field-help">{{ formatUtcDateTime(tpl.created_at) }}</div>
-                </td>
-                <td>
-                  <div>{{ tpl.account_id }}</div>
-                  <div class="cp-field-help">{{ tpl.region }}</div>
-                </td>
-                <td>
-                  <div>{{ tpl.blueprint_id }} / {{ tpl.bundle_id }}</div>
-                  <div class="cp-field-help">协议栈：{{ tpl.ip_address_type || 'dualstack' }}</div>
-                </td>
-                <td>
-                  <span v-if="tpl.has_startup_script" class="cp-badge cp-badge-primary" :data-testid="`script-masked-${tpl.id}`">
-                    已加密存储 · SHA256: {{ (tpl.startup_script_sha256 || '').slice(0, 16) }}…
-                  </span>
-                  <span v-else class="cp-badge">无启动脚本</span>
-                </td>
-                <td>{{ tpl.authorized_user_ids?.length ? tpl.authorized_user_ids.join(', ') : '仅创建者' }}</td>
-                <td>
-                  <div class="cp-row-actions">
-                    <RouterLink
-                      v-if="canWrite"
-                      :to="{ path: '/instances/create', query: { templateId: tpl.id } }"
-                      class="cp-btn cp-btn-sm cp-btn-primary"
-                      :data-testid="`use-template-${tpl.id}`"
-                    >
-                      使用创建
-                    </RouterLink>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm"
-                      :disabled="isReadonly"
-                      :data-testid="`edit-template-${tpl.id}`"
-                      @click="openEditModal(tpl)"
-                    >
-                      编辑
-                    </button>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm"
-                      :disabled="isReadonly"
-                      :data-testid="`clone-template-${tpl.id}`"
-                      @click="handleCloneTemplate(tpl)"
-                    >
-                      复制
-                    </button>
-                    <button
-                      type="button"
-                      class="cp-btn cp-btn-sm cp-btn-danger"
-                      :disabled="isReadonly"
-                      :data-testid="`delete-template-${tpl.id}`"
-                      @click="promptDelete(tpl)"
-                    >
-                      删除
-                    </button>
-                  </div>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
+    </div>
 
-        <!-- Mobile Cards -->
-        <div class="cp-mobile-cards">
-          <article v-for="tpl in templates" :key="tpl.id" class="cp-mobile-card">
-            <div class="cp-mobile-card-row">
-              <strong>{{ tpl.name }} (v{{ tpl.version }})</strong>
-              <span class="cp-badge">{{ tpl.region }}</span>
-            </div>
-            <div class="cp-field-help">{{ tpl.blueprint_id }} · {{ tpl.bundle_id }} · {{ tpl.ip_address_type || 'dualstack' }}</div>
-            <div class="cp-field-help">
-              {{ tpl.has_startup_script ? `脚本已脱敏 (${(tpl.startup_script_sha256 || '').slice(0, 12)}…)` : '无启动脚本' }}
-            </div>
-            <div class="cp-row-actions">
-              <RouterLink v-if="canWrite" :to="{ path: '/instances/create', query: { templateId: tpl.id } }" class="cp-btn cp-btn-sm cp-btn-primary">
-                使用创建
-              </RouterLink>
-              <button type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly" @click="openEditModal(tpl)">编辑</button>
-              <button type="button" class="cp-btn cp-btn-sm" :disabled="isReadonly" @click="handleCloneTemplate(tpl)">复制</button>
-              <button type="button" class="cp-btn cp-btn-sm cp-btn-danger" :disabled="isReadonly" @click="promptDelete(tpl)">删除</button>
-            </div>
-          </article>
-        </div>
-
-        <div class="cp-pagination-bar">
-          <span class="cp-field-help">共 {{ templates.length }} 个模板</span>
-          <div class="cp-row-actions">
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="cursorHistory.length === 0" @click="goPrevPage">上一页</button>
-            <button type="button" class="cp-btn cp-btn-sm" :disabled="!pagination.has_more" @click="goNextPage">下一页</button>
-          </div>
-        </div>
+    <EmptyState
+      v-else-if="templates.length === 0"
+      icon="instances"
+      title="暂无启动模板"
+      description="创建版本化启动模板，或在创建服务器向导中保存当前配置。"
+      data-testid="templates-empty"
+    >
+      <template #actions>
+        <button
+          v-if="canWrite"
+          type="button"
+          class="cp-btn cp-btn-primary"
+          @click="openCreateModal"
+        >
+          ＋ 新建启动模板
+        </button>
       </template>
-    </section>
+    </EmptyState>
+
+    <template v-else>
+      <section class="cp-grid-cards" aria-label="启动模板卡片列表" data-testid="templates-table">
+        <article
+          v-for="tpl in templates"
+          :key="tpl.id"
+          class="cp-card cp-tpl-card"
+          :data-testid="`template-row-${tpl.id}`"
+        >
+          <div class="cp-tpl-card-head">
+            <div style="min-width: 0;">
+              <h2 class="cp-tpl-name">{{ tpl.name }}</h2>
+              <p class="cp-field-help cp-num">
+                v{{ tpl.version }} · {{ getInstanceRegionLabel(tpl.region) }} ({{ tpl.region }}) · {{ tpl.account_id }}
+              </p>
+            </div>
+            <span class="cp-badge cp-badge-primary">v{{ tpl.version }}</span>
+          </div>
+
+          <!-- 3-Column Spec Strip -->
+          <div class="cp-tpl-spec-strip">
+            <div class="cp-tpl-spec-col">
+              <span class="cp-tpl-spec-label">镜像蓝图</span>
+              <strong class="cp-tpl-spec-val" :title="blueprintLabel(tpl.blueprint_id)">
+                {{ blueprintLabel(tpl.blueprint_id) }}
+              </strong>
+            </div>
+            <div class="cp-tpl-spec-div" aria-hidden="true" />
+            <div class="cp-tpl-spec-col">
+              <span class="cp-tpl-spec-label">套餐规格</span>
+              <strong class="cp-tpl-spec-val cp-num">{{ bundleSpecsSummary(tpl.bundle_id) }}</strong>
+            </div>
+            <div class="cp-tpl-spec-div" aria-hidden="true" />
+            <div class="cp-tpl-spec-col">
+              <span class="cp-tpl-spec-label">协议栈</span>
+              <strong class="cp-tpl-spec-val">{{ tpl.ip_address_type || 'dualstack' }}</strong>
+            </div>
+          </div>
+
+          <div class="cp-tpl-meta-row">
+            <span
+              v-if="tpl.has_startup_script"
+              class="cp-badge cp-badge-primary"
+              :data-testid="`script-masked-${tpl.id}`"
+            >
+              已加密脚本 · SHA256: {{ (tpl.startup_script_sha256 || '').slice(0, 14) }}…
+            </span>
+            <span v-else class="cp-badge">无启动脚本</span>
+            <span class="cp-field-help">
+              授权：{{ tpl.authorized_user_ids?.length ? tpl.authorized_user_ids.join(', ') : '仅创建者' }}
+            </span>
+          </div>
+
+          <div class="cp-field-help cp-num">创建于 {{ formatUtcDateTime(tpl.created_at) }}</div>
+
+          <footer class="cp-tpl-card-footer">
+            <RouterLink
+              v-if="canWrite"
+              :to="{ path: '/instances/create', query: { templateId: tpl.id } }"
+              class="cp-btn cp-btn-sm cp-btn-primary"
+              :data-testid="`use-template-${tpl.id}`"
+            >
+              使用创建
+            </RouterLink>
+            <div class="cp-row-actions" style="margin-left: auto;">
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm"
+                :disabled="isReadonly"
+                :data-testid="`edit-template-${tpl.id}`"
+                @click="openEditModal(tpl)"
+              >
+                编辑
+              </button>
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm"
+                :disabled="isReadonly"
+                :data-testid="`clone-template-${tpl.id}`"
+                @click="handleCloneTemplate(tpl)"
+              >
+                复制
+              </button>
+              <button
+                type="button"
+                class="cp-btn cp-btn-sm cp-btn-danger"
+                :disabled="isReadonly"
+                :data-testid="`delete-template-${tpl.id}`"
+                @click="promptDelete(tpl)"
+              >
+                删除
+              </button>
+            </div>
+          </footer>
+        </article>
+      </section>
+
+      <footer class="cp-pagination">
+        <span class="cp-field-help cp-num">共 {{ templates.length }} 个模板</span>
+        <div class="cp-pagination-pages">
+          <button type="button" class="cp-pagination-btn" :disabled="cursorHistory.length === 0" aria-label="上一页" @click="goPrevPage">
+            <CpIcon name="chevron-left" :size="16" />
+          </button>
+          <span class="cp-pagination-btn is-active" aria-current="page">{{ currentPageNumber }}</span>
+          <button type="button" class="cp-pagination-btn" :disabled="!pagination.has_more" aria-label="下一页" @click="goNextPage">
+            <CpIcon name="chevron-right" :size="16" />
+          </button>
+        </div>
+      </footer>
+    </template>
 
     <!-- Create / Edit Template Modal -->
     <ComputeModal
@@ -552,3 +602,81 @@ onMounted(() => {
   </div>
 </template>
 
+<style scoped>
+.cp-tpl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cp-tpl-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cp-tpl-name {
+  margin: 0;
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 700;
+  color: var(--cp-text, #080b0d);
+}
+
+.cp-tpl-spec-strip {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr auto 1fr;
+  align-items: center;
+  min-height: 58px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--cp-surface-muted, #f4f6f9);
+}
+
+.cp-tpl-spec-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 6px;
+  min-width: 0;
+}
+
+.cp-tpl-spec-label {
+  font-size: 11px;
+  color: var(--cp-text-muted, #526176);
+}
+
+.cp-tpl-spec-val {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--cp-text, #080b0d);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cp-tpl-spec-div {
+  width: 1px;
+  height: 28px;
+  background: var(--cp-border-decor, #d5dfe9);
+}
+
+.cp-tpl-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cp-tpl-card-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--cp-border, #e3eaf0);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+</style>

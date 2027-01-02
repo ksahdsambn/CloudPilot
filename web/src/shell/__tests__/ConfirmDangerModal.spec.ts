@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { defineComponent, nextTick, ref } from 'vue'
 import ConfirmDangerModal from '../ConfirmDangerModal.vue'
-import { resetAuthStoreForTest } from '../authStore'
+import ReauthPromptModal from '../ReauthPromptModal.vue'
+import { resetAuthStoreForTest, setAuthenticatedUser } from '../authStore'
 
 describe('ConfirmDangerModal', () => {
   afterEach(() => {
@@ -58,12 +59,14 @@ describe('ConfirmDangerModal', () => {
       },
     })
 
+    await nextTick()
     const destroyModal = destroyWrapper.get('[data-testid="confirm-danger-modal"]')
     expect(destroyModal.classes()).toContain('cp-modal-danger')
     expect(destroyWrapper.get('[data-testid="confirm-mode-badge"]').classes()).toContain('cp-badge-danger')
     expect(destroyWrapper.get('[data-testid="danger-destroy-notice"]').text()).toContain('计费说明')
     expect(destroyWrapper.text()).toContain('代次（generation）')
     expect(destroyWrapper.text()).toContain('4')
+    expect(document.activeElement).toBe(destroyWrapper.get('[data-testid="confirm-cancel-btn"]').element)
 
     const destroyBtn = destroyWrapper.get('[data-testid="confirm-danger-btn"]')
     expect(destroyBtn.classes()).toContain('cp-btn-danger')
@@ -105,6 +108,77 @@ describe('ConfirmDangerModal', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
     expect(wrapper.emitted('close')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('isolates Escape and Tab to topmost ReauthPromptModal when stacked above ConfirmDangerModal', async () => {
+    setAuthenticatedUser({
+      id: 'u_admin',
+      username: 'admin',
+      email: 'admin@example.com',
+      display_name: '超管',
+      role: 'super_admin',
+      disabled: false,
+      totp_enabled: false,
+      passkey_count: 0,
+      timezone: 'Asia/Shanghai',
+      created_at: '2026-12-31T00:00:00Z',
+    })
+
+    const Host = defineComponent({
+      components: { ConfirmDangerModal, ReauthPromptModal },
+      setup() {
+        const dangerOpen = ref(true)
+        const reauthOpen = ref(false)
+        return { dangerOpen, reauthOpen }
+      },
+      template: `
+        <div>
+          <ConfirmDangerModal
+            :open="dangerOpen"
+            mode="destroy"
+            resource-name="web-prod-01"
+            :reauthenticated="false"
+            @close="dangerOpen = false"
+            @request-reauth="reauthOpen = true"
+          />
+          <ReauthPromptModal
+            :open="reauthOpen"
+            action-label="销毁实例"
+            @close="reauthOpen = false"
+          />
+        </div>
+      `,
+    })
+
+    const wrapper = mount(Host, { attachTo: document.body })
+    await nextTick()
+
+    const reauthTrigger = wrapper.get('[data-testid="trigger-reauth-btn"]')
+    ;(reauthTrigger.element as HTMLElement).focus()
+    await reauthTrigger.trigger('click')
+    await nextTick()
+    await nextTick()
+
+    const reauthDialog = wrapper.get('[data-testid="reauth-prompt-modal"]').element
+    expect(reauthDialog.contains(document.activeElement)).toBe(true)
+
+    // Tabbing wraps inside ReauthPromptModal, never escaping to ConfirmDangerModal below
+    for (let i = 0; i < 8; i += 1) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))
+      await nextTick()
+      expect(reauthDialog.contains(document.activeElement)).toBe(true)
+    }
+
+    // Escape closes ONLY ReauthPromptModal and keeps ConfirmDangerModal open
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="reauth-prompt-modal"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="confirm-danger-modal"]').exists()).toBe(true)
+    expect(wrapper.get('[data-testid="confirm-danger-modal"]').element.contains(document.activeElement)).toBe(true)
+
     wrapper.unmount()
   })
 })

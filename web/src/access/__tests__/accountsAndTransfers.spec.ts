@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { apiClient, type UserProfile } from '@/api/client'
+import { ApiError, apiClient, type UserProfile } from '@/api/client'
 import { routes } from '@/router'
 import { resetAuthStoreForTest, setAuthenticatedUser } from '@/shell/authStore'
 import AccountsView from '../views/AccountsView.vue'
 import AccountDetailView from '../views/AccountDetailView.vue'
 import UnassignedResourcesView from '../views/UnassignedResourcesView.vue'
 import OwnershipTransfersView from '../views/OwnershipTransfersView.vue'
+import CredentialFormFields from '../components/CredentialFormFields.vue'
 import {
   MOCK_ACCOUNTS,
   MOCK_CREDENTIALS,
@@ -367,5 +368,282 @@ describe('Accounts, Permissions Matrix, Unassigned & Ownership Transfers', () =>
 
     expect(wrapper.find('[data-testid="transfer-completed-banner"]').exists()).toBe(true)
     expect(MOCK_TRANSFER_PREVIEW.eligible).toBe(true)
+  })
+
+  it('AccountsView renders card grid, CredentialFormFields secret toggle, and UnassignedResourcesView refreshes on concurrent 409 conflict', async () => {
+    const router = makeTestRouter('/accounts')
+    await router.isReady()
+    setAuthenticatedUser(adminUser)
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
+      if (path === '/api/v1/accounts') {
+        return {
+          items: MOCK_ACCOUNTS,
+          pagination: { limit: 100, has_more: false, sort_by: 'created_at', sort_dir: 'desc' },
+        } as never
+      }
+      if (path === '/api/v1/unassigned-resources') {
+        return {
+          items: MOCK_UNASSIGNED,
+          pagination: { limit: 100, has_more: false, sort_by: 'discovered_at', sort_dir: 'desc' },
+        } as never
+      }
+      if (path === '/api/v1/users') {
+        return {
+          items: MOCK_USERS,
+          pagination: { limit: 100, has_more: false, sort_by: 'created_at', sort_dir: 'desc' },
+        } as never
+      }
+      return [] as never
+    })
+
+    const accWrapper = mount(AccountsView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(accWrapper.find('[data-testid="accounts-card-grid"]').exists()).toBe(true)
+    expect(accWrapper.find('[data-testid="account-card-acc_prod_1"]').exists()).toBe(true)
+
+    // Secret Access Key toggle works and closing wizard clears secret
+    await accWrapper.find('[data-testid="open-add-account-btn"]').trigger('click')
+    await accWrapper.find('#new-acc-sk').setValue('SuperSecretKey123')
+    expect(accWrapper.find('#new-acc-sk').attributes('type')).toBe('password')
+    await accWrapper.find('[data-testid="new-acc-sk-toggle"]').trigger('click')
+    expect(accWrapper.find('#new-acc-sk').attributes('type')).toBe('text')
+    await accWrapper.find('button[aria-label="关闭弹窗"]').trigger('click')
+    await accWrapper.find('[data-testid="open-add-account-btn"]').trigger('click')
+    expect((accWrapper.find('#new-acc-sk').element as HTMLInputElement).value).toBe('')
+
+    // Concurrent claim conflict triggers refresh in UnassignedResourcesView
+    const getSpy = vi.spyOn(apiClient, 'get')
+    vi.spyOn(apiClient, 'post').mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: 'RESOURCE_CONFLICT',
+        message: '资源已被其他管理员认领',
+        requestId: 'req_claim_409',
+        retryable: false,
+      }),
+    )
+
+    const urWrapper = mount(UnassignedResourcesView, { global: { plugins: [router] } })
+    await flushPromises()
+    const beforeCalls = getSpy.mock.calls.filter(([p]) => p === '/api/v1/unassigned-resources').length
+
+    await urWrapper.find('[data-testid="claim-btn-un_res_1"]').trigger('click')
+    expect(urWrapper.find('[data-testid="claim-side-by-side-preview"]').exists()).toBe(true)
+    await urWrapper.find('[data-testid="claim-resource-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(urWrapper.find('[data-testid="claim-conflict-notice"]').exists()).toBe(true)
+    const afterCalls = getSpy.mock.calls.filter(([p]) => p === '/api/v1/unassigned-resources').length
+    expect(afterCalls).toBeGreaterThan(beforeCalls)
+  })
+
+  it('OwnershipTransfersView invalidates stale preview on input change and re-fetches scope after execution', async () => {
+    const router = makeTestRouter('/users/transfers')
+    await router.isReady()
+    setAuthenticatedUser(adminUser)
+
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
+      if (path === '/api/v1/instances') {
+        return {
+          items: MOCK_INSTANCES,
+          pagination: { limit: 50, next_cursor: null, has_more: false, total_count: 1, sort_by: 'created_at', sort_dir: 'desc' },
+        } as never
+      }
+      if (path === '/api/v1/users') {
+        return {
+          items: MOCK_USERS,
+          pagination: { limit: 50, next_cursor: null, has_more: false, total_count: 3, sort_by: 'created_at', sort_dir: 'desc' },
+        } as never
+      }
+      return [] as never
+    })
+
+    vi.spyOn(apiClient, 'post').mockImplementation(async (path) => {
+      if (path === '/api/v1/ownership-transfers/preview') return MOCK_TRANSFER_PREVIEW as never
+      if (path === '/api/v1/auth/confirmations') {
+        return { confirmation_token: 'ctok_tr', expires_at: new Date(Date.now() + 300_000).toISOString() } as never
+      }
+      if (path === '/api/v1/ownership-transfers') {
+        return {
+          transfer_id: 'tr_2',
+          transferred_instance_ids: ['inst_sg_1'],
+          revoked_schedule_ids: [],
+          cancelled_destruction_ids: [],
+          completed_at: new Date().toISOString(),
+        } as never
+      }
+      return {} as never
+    })
+
+    const wrapper = mount(OwnershipTransfersView, { global: { plugins: [router] } })
+    await flushPromises()
+
+    await wrapper.find('[data-testid="transfer-select-inst-inst_sg_1"]').setValue(true)
+    await wrapper.find('[data-testid="transfer-target-user-select"]').setValue('usr_admin_1')
+    await wrapper.find('[data-testid="transfer-preview-btn"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="transfer-side-by-side-summary"]').exists()).toBe(true)
+
+    // Changing target invalidates stale preview
+    await wrapper.find('[data-testid="transfer-target-user-select"]').setValue('usr_member_1')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="transfer-preview-card"]').exists()).toBe(false)
+
+    // Re-preview and execute -> verifies scope re-fetch
+    await wrapper.find('[data-testid="transfer-preview-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="gate-ledger-confirmed"]').setValue(true)
+    const instCallsBefore = getSpy.mock.calls.filter(([p]) => p === '/api/v1/instances').length
+
+    await wrapper.find('[data-testid="transfer-execute-btn"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="confirm-danger-btn"]').trigger('click')
+    await flushPromises()
+
+    const instCallsAfter = getSpy.mock.calls.filter(([p]) => p === '/api/v1/instances').length
+    expect(instCallsAfter).toBeGreaterThan(instCallsBefore)
+  })
+
+  it('UnassignedResourcesView clears stale success notice on subsequent 409 conflict (A-05)', async () => {
+    const router = makeTestRouter('/accounts/unassigned')
+    await router.isReady()
+    setAuthenticatedUser(adminUser)
+
+    const twoResources = [
+      MOCK_UNASSIGNED[0]!,
+      {
+        ...MOCK_UNASSIGNED[0]!,
+        id: 'un_res_2',
+        cloud_name: 'legacy-sg-node-02',
+      },
+    ]
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (path) => {
+      if (path === '/api/v1/unassigned-resources') {
+        return {
+          items: twoResources,
+          pagination: { limit: 100, has_more: false, sort_by: 'discovered_at', sort_dir: 'desc' },
+        } as never
+      }
+      if (path === '/api/v1/accounts') {
+        return {
+          items: MOCK_ACCOUNTS,
+          pagination: { limit: 100, has_more: false, sort_by: 'created_at', sort_dir: 'desc' },
+        } as never
+      }
+      if (path === '/api/v1/users') {
+        return {
+          items: MOCK_USERS,
+          pagination: { limit: 100, has_more: false, sort_by: 'created_at', sort_dir: 'desc' },
+        } as never
+      }
+      return [] as never
+    })
+
+    const postSpy = vi.spyOn(apiClient, 'post')
+    postSpy.mockResolvedValueOnce({ ...MOCK_INSTANCES[0]!, id: 'inst_claimed_ok' } as never)
+    postSpy.mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        code: 'ALREADY_CLAIMED',
+        message: '资源已被其他管理员并发认领',
+        requestId: 'req_claim_2_409',
+        retryable: false,
+      }),
+    )
+
+    const wrapper = mount(UnassignedResourcesView, { global: { plugins: [router] } })
+    await flushPromises()
+
+    // 1st claim succeeds -> shows green claim-success-notice
+    await wrapper.find('[data-testid="claim-btn-un_res_1"]').trigger('click')
+    await wrapper.find('[data-testid="claim-owner-select"]').setValue('usr_member_1')
+    await wrapper.find('[data-testid="claim-resource-form"]').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="claim-success-notice"]').exists()).toBe(true)
+
+    // 2nd claim hits 409 -> stale green claim-success-notice MUST be cleared
+    await wrapper.find('[data-testid="claim-btn-un_res_2"]').trigger('click')
+    await wrapper.find('[data-testid="claim-owner-select"]').setValue('usr_member_1')
+    await wrapper.find('[data-testid="claim-resource-form"]').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="claim-conflict-notice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="claim-success-notice"]').exists()).toBe(false)
+  })
+
+  it('AccountDetailView reloads on direct route param switch (A-06), exposes mobile delete button (A-07), and renders CredentialFormFields mobile action table (A-09)', async () => {
+    const router = makeTestRouter('/accounts/acc_prod_1')
+    await router.isReady()
+    setAuthenticatedUser(adminUser)
+
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (path, opts) => {
+      const id = (opts?.params as { path?: { id?: string } } | undefined)?.path?.id
+      if (path === '/api/v1/accounts/{id}') {
+        return (id === 'acc_dev_2' ? MOCK_ACCOUNTS[1] : MOCK_ACCOUNTS[0]) as never
+      }
+      if (path === '/api/v1/accounts/{id}/regions') return MOCK_REGIONS as never
+      if (path === '/api/v1/accounts/{id}/sync-status') return MOCK_SYNC_STATUS as never
+      if (path === '/api/v1/accounts/{id}/credentials') return MOCK_CREDENTIALS as never
+      if (path === '/api/v1/accounts/{id}/permissions') return MOCK_PERMISSIONS_SUMMARY as never
+      if (path === '/api/v1/accounts/{id}/grants') return [] as never
+      if (path === '/api/v1/users') {
+        return {
+          items: MOCK_USERS,
+          pagination: { limit: 100, has_more: false, sort_by: 'created_at', sort_dir: 'desc' },
+        } as never
+      }
+      throw new Error(`Unexpected GET ${String(path)}`)
+    })
+
+    const wrapper = mount(AccountDetailView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('生产主账号-SG')
+
+    // Check credentials tab includes mobile delete button matching desktop (A-07)
+    await wrapper.find('[data-testid="tab-credentials"]').trigger('click')
+    expect(wrapper.find('[data-testid="delete-cred-btn-cred_ak_1"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="mobile-delete-cred-btn-cred_ak_1"]').exists()).toBe(true)
+
+    // Navigate directly to /accounts/acc_dev_2 -> watch(accountId) reloads new account (A-06)
+    await router.push('/accounts/acc_dev_2')
+    await flushPromises()
+    expect(wrapper.text()).toContain('测试沙盒-JP')
+    expect(
+      getSpy.mock.calls.some(
+        ([p, o]) =>
+          p === '/api/v1/accounts/{id}' &&
+          (o?.params as { path?: { id?: string } } | undefined)?.path?.id === 'acc_dev_2',
+      ),
+    ).toBe(true)
+
+    // CredentialFormFields mobile cards fallback for "动作与拒绝行为表" (A-09)
+    const credFields = mount(CredentialFormFields, {
+      props: {
+        modelValue: {
+          kind: 'access_key',
+          label: '',
+          access_key_id: '',
+          secret_access_key: '',
+          role_arn: '',
+          source_credential_id: '',
+          external_id: '',
+          session_name: 'cloudpilot-session',
+          session_duration_seconds: 3600,
+        },
+      },
+    })
+    await credFields.find('[data-testid="toggle-iam-policy-viewer"]').trigger('click')
+    const tableTab = credFields
+      .findAll('[role="tab"]')
+      .find((b) => b.text().includes('动作与拒绝行为表'))
+    expect(tableTab).toBeDefined()
+    await tableTab!.trigger('click')
+    expect(credFields.find('[data-testid="iam-action-reference-panel"] .cp-table-wrap').exists()).toBe(true)
+    expect(credFields.find('[data-testid="iam-action-reference-mobile-cards"]').exists()).toBe(true)
+    expect(
+      credFields.findAll('[data-testid="iam-action-reference-mobile-cards"] .cp-mobile-card').length,
+    ).toBeGreaterThan(0)
   })
 })
