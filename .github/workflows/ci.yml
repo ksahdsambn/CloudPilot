@@ -6,29 +6,63 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
-  verify:
-    name: Rust, Web, Compliance & Compose Verification
+  lint-and-unit:
+    name: Lint, Unit Tests, Compliance & Compose
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: "1.100.1"
           components: rustfmt, clippy
 
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Rust formatting
+        run: cargo fmt --all --check
+
+      - name: Rust clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Rust workspace unit tests
+        run: cargo test --workspace --locked --lib --bins
+
+      - name: Compliance audit (CF-01)
+        run: python3 compliance/audit_deps.py --require-docker --json
+
+      - name: Docker Compose config validation
+        run: docker compose config --quiet
+
+  web:
+    name: Web Codegen, Typecheck, Build & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: "10.28.1"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24.23.0"
           cache: pnpm
@@ -37,24 +71,235 @@ jobs:
       - name: Install web dependencies
         run: pnpm --dir web install --frozen-lockfile
 
-      - name: Rust formatting
-        run: cargo fmt --all --check
+      - name: Web API codegen parity check
+        run: pnpm --dir web run codegen:api:check
 
-      - name: Rust clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Web typecheck
+        run: pnpm --dir web run typecheck
 
-      - name: Rust workspace tests
-        run: cargo test --workspace --locked
+      - name: Web production build
+        run: pnpm --dir web run build
 
-      - name: Web codegen, typecheck, build & tests
+      - name: Web unit tests
+        run: pnpm --dir web test -- --run
+
+      - name: Upload web/dist artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  rust-integration-core:
+    name: Rust Integration Tests (B01-B12, C01-C12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup PostgreSQL 17 client tools
         run: |
-          pnpm --dir web run codegen:api:check
-          pnpm --dir web run typecheck
-          pnpm --dir web run build
-          pnpm --dir web test -- --run
+          if [ ! -x /usr/lib/postgresql/17/bin/pg_dump ]; then
+            sudo apt-get update -qq
+            if ! apt-cache show postgresql-client-17 >/dev/null 2>&1; then
+              sudo apt-get install -y -qq curl ca-certificates gnupg
+              sudo install -d /usr/share/postgresql-common/pgdg
+              sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+                https://www.postgresql.org/media/keys/ACCC4CF8.asc
+              . /etc/os-release
+              echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+                | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+              sudo apt-get update -qq
+            fi
+            sudo apt-get install -y -qq postgresql-client-17
+          fi
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/17/bin/pg_dump --version
+          /usr/lib/postgresql/17/bin/pg_restore --version
 
-      - name: Compliance audit (CF-01)
-        run: python3 compliance/audit_deps.py --require-docker --json
+      - name: Pre-pull PostgreSQL 17 image
+        run: docker pull postgres:17-alpine
 
-      - name: Docker Compose config validation
-        run: docker compose config --quiet
+      - name: Run integration tests B01-B12 and C01-C12
+        run: |
+          cargo test -p cp-integration-tests --locked \
+            --test B01 --test B02 --test B03 --test B04 --test B05 --test B06 \
+            --test B07 --test B08 --test B09 --test B10 --test B11 --test B12 \
+            --test C01 --test C02 --test C03 --test C04 --test C05 --test C06 \
+            --test C07 --test C08 --test C09 --test C10 --test C11 --test C12
+
+  rust-integration-domain:
+    name: Rust Integration Tests (D01-D36)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup PostgreSQL 17 client tools
+        run: |
+          if [ ! -x /usr/lib/postgresql/17/bin/pg_dump ]; then
+            sudo apt-get update -qq
+            if ! apt-cache show postgresql-client-17 >/dev/null 2>&1; then
+              sudo apt-get install -y -qq curl ca-certificates gnupg
+              sudo install -d /usr/share/postgresql-common/pgdg
+              sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+                https://www.postgresql.org/media/keys/ACCC4CF8.asc
+              . /etc/os-release
+              echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+                | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+              sudo apt-get update -qq
+            fi
+            sudo apt-get install -y -qq postgresql-client-17
+          fi
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/17/bin/pg_dump --version
+          /usr/lib/postgresql/17/bin/pg_restore --version
+
+      - name: Pre-pull PostgreSQL 17 image
+        run: docker pull postgres:17-alpine
+
+      - name: Run integration tests D01-D36
+        run: |
+          cargo test -p cp-integration-tests --locked \
+            --test D01 --test D02 --test D03 --test D04 --test D05 --test D06 \
+            --test D07 --test D08 --test D09 --test D10 --test D11 --test D12 \
+            --test D13 --test D14 --test D15 --test D16 --test D17 --test D18 \
+            --test D19 --test D20 --test D21 --test D22 --test D23 --test D24 \
+            --test D25 --test D26 --test D27 --test D28 --test D29 --test D30 \
+            --test D31 --test D32 --test D33 --test D34 --test D35 --test D36
+
+  acceptance-backend:
+    name: Acceptance Backend Tests (E01-E06, E08, E11)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pre-pull PostgreSQL 17 image
+        run: docker pull postgres:17-alpine
+
+      - name: Run acceptance backend tests E01-E06, E08, E11
+        run: |
+          cargo test -p cp-integration-tests --locked \
+            --test E01 --test E02 --test E03 --test E04 \
+            --test E05 --test E06 --test E08 --test E11
+
+  e2e-perf-packaging:
+    name: E2E, Performance & Packaging Tests (C13, E07, E09, E10)
+    runs-on: ubuntu-latest
+    needs: [web]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download web/dist artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Verify web/dist bundle exists
+        run: test -f web/dist/index.html
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: "1.100.1"
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.23.0"
+
+      - name: Setup QEMU for multi-arch buildx
+        uses: docker/setup-qemu-action@v4
+
+      - name: Setup Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Verify Docker Buildx multi-arch platforms
+        run: |
+          BUILDX_OUT="$(docker buildx ls)"
+          echo "$BUILDX_OUT"
+          echo "$BUILDX_OUT" | grep -q "linux/amd64"
+          echo "$BUILDX_OUT" | grep -q "linux/arm64"
+
+      - name: Setup Chromium for headless browser E2E
+        run: |
+          BIN=""
+          for candidate in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser; do
+            if [ -x "$candidate" ]; then
+              BIN="$candidate"
+              break
+            fi
+          done
+          if [ -z "$BIN" ]; then
+            BIN="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          fi
+          if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+            echo "No Chromium/Chrome binary found on runner" >&2
+            exit 1
+          fi
+          echo "Using Chromium binary: $BIN"
+          "$BIN" --version
+          echo "CP_CHROMIUM_BIN=$BIN" >> "$GITHUB_ENV"
+          if [ ! -e /usr/bin/chromium ]; then
+            sudo ln -sf "$BIN" /usr/bin/chromium
+          fi
+          /usr/bin/chromium --version
+
+      - name: Setup PostgreSQL 17 client tools
+        run: |
+          if [ ! -x /usr/lib/postgresql/17/bin/pg_dump ]; then
+            sudo apt-get update -qq
+            if ! apt-cache show postgresql-client-17 >/dev/null 2>&1; then
+              sudo apt-get install -y -qq curl ca-certificates gnupg
+              sudo install -d /usr/share/postgresql-common/pgdg
+              sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+                https://www.postgresql.org/media/keys/ACCC4CF8.asc
+              . /etc/os-release
+              echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" \
+                | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+              sudo apt-get update -qq
+            fi
+            sudo apt-get install -y -qq postgresql-client-17
+          fi
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+          /usr/lib/postgresql/17/bin/pg_dump --version
+          /usr/lib/postgresql/17/bin/pg_restore --version
+
+      - name: Pre-pull PostgreSQL 17 image
+        run: docker pull postgres:17-alpine
+
+      - name: Run E2E, performance and packaging tests C13, E07, E09, E10
+        run: |
+          cargo test -p cp-integration-tests --locked \
+            --test C13 --test E07 --test E09 --test E10

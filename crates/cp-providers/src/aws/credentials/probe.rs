@@ -124,8 +124,7 @@ impl StaticPolicyAnalyzer {
 
             if !has_prefix {
                 missing_conditions.push(format!(
-                    "missing resource ARN prefix constraint arn:aws:lightsail:*:{aws_account_id}:Instance/{}*",
-                    self.managed_prefix
+                    "missing account-scoped Instance ARN constraint arn:aws:lightsail:*:{aws_account_id}:Instance/*"
                 ));
             }
             if !has_tag_condition || !session_has_tag_cond {
@@ -295,12 +294,15 @@ fn check_delete_instance_scoping(
                     }
                     continue;
                 }
+                let expected_account_instance_wildcard =
+                    format!("arn:aws:lightsail:*:{aws_account_id}:Instance/*");
                 let expected_prefix_exact =
                     format!("arn:aws:lightsail:*:{aws_account_id}:Instance/{managed_prefix}");
-                if !managed_prefix.is_empty()
-                    && (res.starts_with(&expected_prefix_exact)
-                        || (res.contains(&format!(":Instance/{managed_prefix}"))
-                            && res.ends_with('*')))
+                if res == expected_account_instance_wildcard
+                    || (!managed_prefix.is_empty()
+                        && (res.starts_with(&expected_prefix_exact)
+                            || (res.contains(&format!(":Instance/{managed_prefix}"))
+                                && res.ends_with('*'))))
                 {
                     has_prefix = true;
                 }
@@ -698,5 +700,73 @@ pub async fn run_read_only_capability_probe(
         auto_destroy_missing_conditions: policy_assessment.auto_destroy_missing_conditions,
         checks,
         missing_permissions,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aws::credentials::policies::{
+        render_iam_policy_templates, PolicyTemplateRenderParams,
+    };
+    use cp_core::AwsAccountId;
+
+    #[test]
+    fn static_policy_analyzer_accepts_rendered_uuid_arn_templates_and_rejects_unscoped() {
+        let params =
+            PolicyTemplateRenderParams::for_account(&AwsAccountId("123456789012".to_string()));
+        let bundle = render_iam_policy_templates(&params).expect("render templates");
+        let analyzer = StaticPolicyAnalyzer::from_policy_jsons(
+            &[
+                &bundle.readonly_json,
+                &bundle.compute_create_json,
+                &bundle.compute_lifecycle_json,
+                &bundle.destroy_scoped_json,
+            ],
+            "cp-",
+        )
+        .expect("parse rendered policies");
+        let ok = analyzer.evaluate("123456789012", None);
+        assert_eq!(ok.create_status, Some(PermissionCheckStatus::Verified));
+        assert_eq!(ok.lifecycle_status, Some(PermissionCheckStatus::Verified));
+        assert_eq!(ok.delete_status, Some(PermissionCheckStatus::Verified));
+        assert_eq!(ok.network_status, Some(PermissionCheckStatus::Verified));
+        assert_eq!(
+            ok.auto_destroy_scoped_status,
+            Some(PermissionCheckStatus::Verified)
+        );
+        assert!(ok.auto_destroy_missing_conditions.is_empty());
+
+        let missing_tag = r#"{
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": ["lightsail:DeleteInstance"],
+                "Resource": "arn:aws:lightsail:*:123456789012:Instance/*"
+            }]
+        }"#;
+        let bad_tag = StaticPolicyAnalyzer::from_policy_jsons(&[missing_tag], "cp-")
+            .expect("parse")
+            .evaluate("123456789012", None);
+        assert_eq!(
+            bad_tag.auto_destroy_scoped_status,
+            Some(PermissionCheckStatus::Missing)
+        );
+
+        let unscoped_star = r#"{
+            "Version": "2012-10-17",
+            "Statement": [{
+                "Effect": "Allow",
+                "Action": ["lightsail:DeleteInstance"],
+                "Resource": "*"
+            }]
+        }"#;
+        let bad_star = StaticPolicyAnalyzer::from_policy_jsons(&[unscoped_star], "cp-")
+            .expect("parse")
+            .evaluate("123456789012", None);
+        assert_eq!(
+            bad_star.auto_destroy_scoped_status,
+            Some(PermissionCheckStatus::Missing)
+        );
     }
 }

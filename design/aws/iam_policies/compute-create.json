@@ -22,7 +22,7 @@
       "Action": [
         "lightsail:CreateInstancesFromSnapshot"
       ],
-      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/${MANAGED_PREFIX}*",
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/ManagedBy": "CloudPilot",
@@ -36,7 +36,7 @@
       "Action": [
         "lightsail:CreateDiskFromSnapshot"
       ],
-      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/${MANAGED_PREFIX}*",
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/ManagedBy": "CloudPilot",
@@ -60,12 +60,11 @@
         "lightsail:TagResource"
       ],
       "Resource": [
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:KeyPair/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:StaticIp/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/${MANAGED_PREFIX}*"
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:KeyPair/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/*"
       ],
       "Condition": {
         "StringEquals": {

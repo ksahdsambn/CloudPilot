@@ -1087,6 +1087,14 @@ input[type='radio'] {
   }
 }
 
+.cp-mobile-card-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+}
+
 @media (max-width: 767px) {
   .cp-page {
     gap: 16px;

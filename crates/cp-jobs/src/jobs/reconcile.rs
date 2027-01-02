@@ -361,28 +361,35 @@ pub async fn reconcile_job_read_only_with_started(
                         }),
                     };
                 }
-                if matches!(inst.state, InstancePowerState::Running) {
+                if matches!(
+                    inst.state,
+                    InstancePowerState::Running
+                        | InstancePowerState::Pending
+                        | InstancePowerState::Rebooting
+                ) {
                     if let Some(ref op) = matched_op {
                         if is_op_failed(op) {
                             return ReconcileOutcome::ConfirmedNotApplied {
                                 reason: format!(
-                                    "stop operation {} failed and instance is running",
-                                    op.id
+                                    "stop operation {} failed and instance is {:?}",
+                                    op.id, inst.state
                                 ),
                             };
                         }
                         if is_op_succeeded(op) {
                             return ReconcileOutcome::Inconclusive {
                                 reason: format!(
-                                    "stop operation {} succeeded but instance is currently running",
-                                    op.id
+                                    "stop operation {} succeeded but instance is currently {:?}",
+                                    op.id, inst.state
                                 ),
                             };
                         }
                     }
                     return ReconcileOutcome::ConfirmedNotApplied {
-                        reason: "instance is still running and no recent stop operation recorded"
-                            .to_string(),
+                        reason: format!(
+                            "instance is currently {:?} and no recent stop operation recorded",
+                            inst.state
+                        ),
                     };
                 }
             }
@@ -412,28 +419,33 @@ pub async fn reconcile_job_read_only_with_started(
                         }),
                     };
                 }
-                if matches!(inst.state, InstancePowerState::Stopped) {
+                if matches!(
+                    inst.state,
+                    InstancePowerState::Stopped | InstancePowerState::Stopping
+                ) {
                     if let Some(ref op) = matched_op {
                         if is_op_failed(op) {
                             return ReconcileOutcome::ConfirmedNotApplied {
                                 reason: format!(
-                                    "start operation {} failed and instance is stopped",
-                                    op.id
+                                    "start operation {} failed and instance is {:?}",
+                                    op.id, inst.state
                                 ),
                             };
                         }
                         if is_op_succeeded(op) {
                             return ReconcileOutcome::Inconclusive {
                                 reason: format!(
-                                    "start operation {} succeeded but instance is currently stopped",
-                                    op.id
+                                    "start operation {} succeeded but instance is currently {:?}",
+                                    op.id, inst.state
                                 ),
                             };
                         }
                     }
                     return ReconcileOutcome::ConfirmedNotApplied {
-                        reason: "instance is still stopped and no recent start operation recorded"
-                            .to_string(),
+                        reason: format!(
+                            "instance is currently {:?} and no recent start operation recorded",
+                            inst.state
+                        ),
                     };
                 }
             }
@@ -947,4 +959,347 @@ pub async fn persist_reconciled_single_instance_if_applicable(
     }
 
     Ok(inst_id_opt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use cp_core::{
+        AccountId, CreateLightsailInstanceSpec, JobId, JobPriorityLane, LightsailAccessDetails,
+        LightsailBlueprintInfo, LightsailBundleInfo, LightsailMetricDatapoint, LightsailPortInfo,
+        LightsailRegionInfo, TriggerSource,
+    };
+    use cp_domain::identity::Zeroizing;
+
+    struct MockReconcileLightsail {
+        instance: Option<LightsailInstanceInfo>,
+        ops: Vec<LightsailOperationInfo>,
+    }
+
+    #[async_trait]
+    impl LightsailClient for MockReconcileLightsail {
+        async fn get_regions(
+            &self,
+            _ctx: &CloudCallContext,
+        ) -> CoreResult<Vec<LightsailRegionInfo>> {
+            Ok(Vec::new())
+        }
+        async fn get_bundles(
+            &self,
+            _ctx: &CloudCallContext,
+        ) -> CoreResult<Vec<LightsailBundleInfo>> {
+            Ok(Vec::new())
+        }
+        async fn get_blueprints(
+            &self,
+            _ctx: &CloudCallContext,
+        ) -> CoreResult<Vec<LightsailBlueprintInfo>> {
+            Ok(Vec::new())
+        }
+        async fn get_instances(
+            &self,
+            _ctx: &CloudCallContext,
+        ) -> CoreResult<Vec<LightsailInstanceInfo>> {
+            Ok(self.instance.clone().into_iter().collect())
+        }
+        async fn get_instance(
+            &self,
+            _ctx: &CloudCallContext,
+            _name: &str,
+        ) -> CoreResult<Option<LightsailInstanceInfo>> {
+            Ok(self.instance.clone())
+        }
+        async fn get_instance_state(
+            &self,
+            _ctx: &CloudCallContext,
+            _name: &str,
+        ) -> CoreResult<InstancePowerState> {
+            Ok(self
+                .instance
+                .as_ref()
+                .map_or(InstancePowerState::Unknown, |i| i.state))
+        }
+        async fn get_instance_port_states(
+            &self,
+            _ctx: &CloudCallContext,
+            _name: &str,
+        ) -> CoreResult<Vec<LightsailPortInfo>> {
+            Ok(Vec::new())
+        }
+        async fn get_instance_metric_data(
+            &self,
+            _ctx: &CloudCallContext,
+            _instance_name: &str,
+            _metric_name: &str,
+            _start_time: DateTime<Utc>,
+            _end_time: DateTime<Utc>,
+            _period_seconds: i32,
+        ) -> CoreResult<Vec<LightsailMetricDatapoint>> {
+            Ok(Vec::new())
+        }
+        async fn get_operations_for_resource(
+            &self,
+            _ctx: &CloudCallContext,
+            _resource_name: &str,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(self.ops.clone())
+        }
+        async fn get_operation(
+            &self,
+            _ctx: &CloudCallContext,
+            _operation_id: &str,
+        ) -> CoreResult<LightsailOperationInfo> {
+            Err(CoreError::new(ErrorCode::NotFound, "no op"))
+        }
+        async fn get_instance_access_details(
+            &self,
+            _ctx: &CloudCallContext,
+            _instance_name: &str,
+            _protocol: &str,
+        ) -> CoreResult<LightsailAccessDetails> {
+            Err(CoreError::new(ErrorCode::NotFound, "unused"))
+        }
+        async fn create_instances(
+            &self,
+            _ctx: &CloudCallContext,
+            _spec: &CreateLightsailInstanceSpec,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn delete_instance(
+            &self,
+            _ctx: &CloudCallContext,
+            _instance_name: &str,
+            _force_delete_add_ons: bool,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn start_instance(
+            &self,
+            _ctx: &CloudCallContext,
+            _instance_name: &str,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn stop_instance(
+            &self,
+            _ctx: &CloudCallContext,
+            _instance_name: &str,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn reboot_instance(
+            &self,
+            _ctx: &CloudCallContext,
+            _instance_name: &str,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn set_ip_address_type(
+            &self,
+            _ctx: &CloudCallContext,
+            _resource_name: &str,
+            _ip_address_type: IpAddressType,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn put_instance_public_ports(
+            &self,
+            _ctx: &CloudCallContext,
+            _instance_name: &str,
+            _ports: &[LightsailPortInfo],
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn allocate_static_ip(
+            &self,
+            _ctx: &CloudCallContext,
+            _static_ip_name: &str,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn attach_static_ip(
+            &self,
+            _ctx: &CloudCallContext,
+            _static_ip_name: &str,
+            _instance_name: &str,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn detach_static_ip(
+            &self,
+            _ctx: &CloudCallContext,
+            _static_ip_name: &str,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn release_static_ip(
+            &self,
+            _ctx: &CloudCallContext,
+            _static_ip_name: &str,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn create_key_pair(
+            &self,
+            _ctx: &CloudCallContext,
+            _key_pair_name: &str,
+            _tags: &BTreeMap<String, String>,
+        ) -> CoreResult<(String, Option<Zeroizing<String>>)> {
+            Ok((String::new(), None))
+        }
+        async fn delete_key_pair(
+            &self,
+            _ctx: &CloudCallContext,
+            _key_pair_name: &str,
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        async fn create_instance_snapshot(
+            &self,
+            _ctx: &CloudCallContext,
+            _instance_name: &str,
+            _snapshot_name: &str,
+            _tags: &BTreeMap<String, String>,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn delete_instance_snapshot(
+            &self,
+            _ctx: &CloudCallContext,
+            _snapshot_name: &str,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+        async fn tag_resource(
+            &self,
+            _ctx: &CloudCallContext,
+            _resource_name: &str,
+            _tags: &BTreeMap<String, String>,
+        ) -> CoreResult<Vec<LightsailOperationInfo>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn make_reconcile_job(action_type: &str, now: DateTime<Utc>) -> (JobEntity, JobTargetContext) {
+        let account_id = AccountId(Uuid::new_v4());
+        let inst_id = InstanceId(Uuid::new_v4());
+        let job = JobEntity {
+            id: JobId(Uuid::new_v4()),
+            external_id: Uuid::new_v4(),
+            batch_id: None,
+            tenant_user_id: Some(UserId(Uuid::new_v4())),
+            actor_user_id: Some(UserId(Uuid::new_v4())),
+            cloud_account_id: Some(account_id),
+            instance_id: Some(inst_id),
+            target_resource_generation: Some(1),
+            policy_version: None,
+            action_type: action_type.to_string(),
+            trigger_source: TriggerSource::Ui,
+            dedupe_key: None,
+            status: JobState::WaitingVerification,
+            priority_lane: JobPriorityLane::Interactive,
+            priority: 100,
+            execution_version: 1,
+            lease_owner: None,
+            lease_expires_at: None,
+            step_name: None,
+            action_intent_written: true,
+            action_intent_id: None,
+            attempt_count: 1,
+            max_attempts: 4,
+            next_run_at: now,
+            deadline_at: None,
+            input_ref: json!({}),
+            checkpoint: json!({}),
+            cloud_operation_id: None,
+            aws_request_id: None,
+            last_error_code: None,
+            last_error_message: None,
+            request_id: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let target = JobTargetContext {
+            cloud_account_id: account_id,
+            aws_account_id: "123456789012".to_string(),
+            region: "us-east-1".to_string(),
+            cloud_name: Some("cp-test-inst".to_string()),
+            instance_arn: Some(
+                "arn:aws:lightsail:us-east-1:123456789012:Instance/11111111-2222-3333-4444-555555555555"
+                    .to_string(),
+            ),
+            resource_generation: Some(1),
+        };
+        (job, target)
+    }
+
+    fn make_instance_info(state: InstancePowerState, now: DateTime<Utc>) -> LightsailInstanceInfo {
+        LightsailInstanceInfo {
+            name: "cp-test-inst".to_string(),
+            arn: "arn:aws:lightsail:us-east-1:123456789012:Instance/11111111-2222-3333-4444-555555555555"
+                .to_string(),
+            created_at: now,
+            region: "us-east-1".to_string(),
+            availability_zone: "us-east-1a".to_string(),
+            blueprint_id: "amazon_linux_2023".to_string(),
+            bundle_id: "nano_3_0".to_string(),
+            state,
+            ip_address_type: IpAddressType::Dualstack,
+            public_ipv4: None,
+            private_ipv4: None,
+            ipv6_addresses: Vec::new(),
+            is_static_ip: false,
+            monthly_transfer_gb: Some(1024),
+            tags: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn start_reconcile_returns_confirmed_not_applied_when_stopping_without_start_op() {
+        let now = Utc::now();
+        let (job, target) = make_reconcile_job("start_instance", now);
+        let client = MockReconcileLightsail {
+            instance: Some(make_instance_info(InstancePowerState::Stopping, now)),
+            ops: Vec::new(),
+        };
+        let outcome = reconcile_job_read_only_with_started(
+            &job,
+            Some(now),
+            &target,
+            &client,
+            &RetryPolicy::default(),
+        )
+        .await;
+        assert!(
+            matches!(outcome, ReconcileOutcome::ConfirmedNotApplied { .. }),
+            "expected ConfirmedNotApplied when instance is Stopping with no start op, got {outcome:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_reconcile_returns_confirmed_not_applied_when_pending_or_rebooting_without_stop_op(
+    ) {
+        let now = Utc::now();
+        let (job, target) = make_reconcile_job("stop_instance", now);
+        for state in [InstancePowerState::Pending, InstancePowerState::Rebooting] {
+            let client = MockReconcileLightsail {
+                instance: Some(make_instance_info(state, now)),
+                ops: Vec::new(),
+            };
+            let outcome = reconcile_job_read_only_with_started(
+                &job,
+                Some(now),
+                &target,
+                &client,
+                &RetryPolicy::default(),
+            )
+            .await;
+            assert!(
+                matches!(outcome, ReconcileOutcome::ConfirmedNotApplied { .. }),
+                "expected ConfirmedNotApplied for {state:?} with no stop op, got {outcome:?}"
+            );
+        }
+    }
 }

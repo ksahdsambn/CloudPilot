@@ -405,6 +405,9 @@ async fn create_instances_handler(
             "protection_locked".to_string(),
             json!(prepared.protection_locked),
         );
+        if let Some(kid) = prepared.ssh_key_id {
+            extra.insert("ssh_key_id".to_string(), json!(kid));
+        }
         if let Some(ref kp) = prepared.key_pair_name {
             extra.insert("key_pair_name".to_string(), json!(kp));
         }

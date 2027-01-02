@@ -194,6 +194,7 @@ pub struct PreparedCreateCommand {
     pub platform: InstancePlatform,
     pub equivalence_group_key: Option<String>,
     pub ip_address_type: IpAddressType,
+    pub ssh_key_id: Option<Uuid>,
     pub key_pair_name: Option<String>,
     pub generate_new_key: bool,
     pub user_data_plaintext: Option<String>,
@@ -807,6 +808,8 @@ impl ComputeCreateService {
             if used_daily + cnt_i32 > q.max_daily_creates {
                 blockers.push("quota_exceeded_daily_creates".to_string());
             }
+        } else {
+            blockers.push("no_user_quota_configured".to_string());
         }
 
         let aws_service_quota_ok = evaluate_aws_service_quotas(
@@ -936,7 +939,7 @@ impl ComputeCreateService {
             .map(|b| b.platform)
             .unwrap_or_else(|| infer_platform(None, &req.blueprint_id));
 
-        let key_pair_name = if let Some(ref key_raw) = req.ssh_key_id {
+        let (ssh_key_id, key_pair_name) = if let Some(ref key_raw) = req.ssh_key_id {
             let key_uuid = Uuid::parse_str(key_raw.trim()).map_err(|_| {
                 CoreError::new(ErrorCode::ValidationError, "invalid ssh_key_id UUID")
             })?;
@@ -951,7 +954,7 @@ impl ComputeCreateService {
                 )
                 .await?
                 .ok_or_else(|| CoreError::new(ErrorCode::NotFound, "SSH key not found"))?;
-            Some(key.cloud_key_name)
+            (Some(key_uuid), Some(key.cloud_key_name))
         } else if platform == InstancePlatform::Linux && !req.generate_new_key {
             return Err(CoreError::new(
                 ErrorCode::ValidationError,
@@ -959,7 +962,7 @@ impl ComputeCreateService {
             )
             .with_detail("ssh_key_id", "required for Linux instances"));
         } else {
-            None
+            (None, None)
         };
 
         let fw_tpl_id = match req
@@ -1090,6 +1093,7 @@ impl ComputeCreateService {
                 .as_ref()
                 .and_then(|b| b.equivalence_group_key.clone()),
             ip_address_type: req.ip_address_type,
+            ssh_key_id,
             key_pair_name,
             generate_new_key: req.generate_new_key,
             user_data_plaintext,
@@ -1138,6 +1142,17 @@ impl ComputeCreateService {
                 batch_id,
                 plan_id,
             );
+            if let Some(kp) = prepared
+                .key_pair_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                tags.insert("KeyPairName".to_string(), kp.to_string());
+            }
+            if let Some(kid) = prepared.ssh_key_id {
+                tags.insert("ssh_key_id".to_string(), kid.to_string());
+            }
             if prepared.ddns_binding_template.is_some() {
                 tags.insert("IntentDdns".to_string(), "pending".to_string());
             }
@@ -1468,6 +1483,7 @@ impl ComputeCreateService {
                 principal.user_id,
                 &active_cloud_name,
                 cloud_op_id.clone(),
+                resolved_key_name.as_deref(),
                 info_opt.as_ref(),
                 &mut plan_tags,
             );
@@ -1596,6 +1612,7 @@ impl ComputeCreateService {
                     principal.user_id,
                     &plan.cloud_name,
                     plan.cloud_operation_id.clone(),
+                    info.tags.get("KeyPairName").map(String::as_str),
                     Some(&info),
                     &mut plan_tags,
                 );
@@ -1796,12 +1813,14 @@ pub fn build_authoritative_tags(
     tags
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_persist_input_from_info(
     plan: &CreationPlanRecord,
     prepared: &PreparedCreateCommand,
     actor_user_id: UserId,
     cloud_name: &str,
     cloud_operation_id: Option<String>,
+    resolved_key_name: Option<&str>,
     info_opt: Option<&LightsailInstanceInfo>,
     tags: &mut BTreeMap<String, String>,
 ) -> PersistCreatedInstanceInput {
@@ -1840,6 +1859,16 @@ fn build_persist_input_from_info(
         ),
     };
 
+    if let Some(kp) = resolved_key_name
+        .or(prepared.key_pair_name.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        tags.insert("KeyPairName".to_string(), kp.to_string());
+    }
+    if let Some(kid) = prepared.ssh_key_id {
+        tags.insert("ssh_key_id".to_string(), kid.to_string());
+    }
     if prepared.ddns_binding_template.is_some() {
         tags.insert("IntentDdns".to_string(), "pending".to_string());
     }

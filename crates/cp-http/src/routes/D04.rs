@@ -36,7 +36,7 @@ use cp_domain::access::decode_sha256_digest_bytes;
 use cp_domain::authz::forbid_credential_leak_to_member;
 use cp_domain::compute::access::{
     build_linux_ssh_command, decrypt_one_time_private_key, encrypt_one_time_private_key,
-    fetch_windows_rdp_plaintext_ephemeral, generate_cloud_key_name,
+    fetch_windows_rdp_plaintext_ephemeral, generate_cloud_key_name, infer_linux_ssh_username,
     parse_and_validate_ssh_public_key, resolve_windows_rdp_access_metadata,
     sync_create_key_pair_on_lightsail, sync_delete_key_pair_on_lightsail, validate_ssh_key_name,
 };
@@ -950,7 +950,7 @@ async fn get_instance_access(
         .map_err(|e| ApiError::new(e, request_id.clone()))?;
 
     if rec.instance.platform == InstancePlatform::Linux {
-        let username = "ubuntu".to_string();
+        let username = infer_linux_ssh_username(&rec.instance.blueprint_id).to_string();
         let ssh_command =
             build_linux_ssh_command(&username, &rec.instance, rec.key_pair_name.as_deref());
         return Ok((

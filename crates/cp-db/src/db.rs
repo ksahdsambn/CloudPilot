@@ -450,15 +450,31 @@ pub async fn begin_rls_tx<'a>(
     let uid = ctx.user_id.map(|u| u.0.to_string()).unwrap_or_default();
     let role = ctx.role.map(|r| r.as_db_str()).unwrap_or_default();
     let scope = ctx.system_scope.unwrap_or_default();
+    let target_role = match ctx.system_scope {
+        Some("scanner") => DbRole::Scanner.pg_role_name(),
+        Some("worker" | "scheduler" | "backup" | "archiver") => DbRole::System.pg_role_name(),
+        _ => DbRole::App.pg_role_name(),
+    };
 
     sqlx::query(
         "SELECT set_config('app.current_user_id', $1, true), \
                 set_config('app.current_role', $2, true), \
-                set_config('app.system_scope', $3, true)",
+                set_config('app.system_scope', $3, true), \
+                CASE \
+                    WHEN EXISTS ( \
+                        SELECT 1 FROM pg_roles \
+                        WHERE rolname = current_user AND (rolsuper OR rolbypassrls) \
+                    ) AND EXISTS ( \
+                        SELECT 1 FROM pg_roles WHERE rolname = $4 \
+                    ) \
+                    THEN set_config('role', $4, true) \
+                    ELSE current_user::text \
+                END",
     )
     .bind(uid)
     .bind(role)
     .bind(scope)
+    .bind(target_role)
     .execute(&mut *tx)
     .await
     .map_err(|e| {

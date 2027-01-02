@@ -163,6 +163,33 @@ function focusFieldById(id: string) {
   }
 }
 
+function formatBlockerLabel(code: string): string {
+  const map: Record<string, string> = {
+    no_user_quota_configured: '当前用户尚未配置可用配额策略，请先在「用户与配额」页面配置允许的区域、套餐及实例上限。',
+    user_quota_expired: '当前用户配额已过期，请联系管理员续期后再创建。',
+    region_not_in_user_quota: '所选区域不在当前用户的配额白名单内。',
+    bundle_not_in_user_quota: '所选套餐规格不在当前用户的配额白名单内。',
+    blueprint_not_in_user_quota: '所选操作系统镜像不在当前用户的配额白名单内。',
+    bundle_price_exceeds_user_max_bundle_price: '所选套餐月费超过用户允许的单台价格上限。',
+    bundle_price_exceeds_request_max_price_limit: '所选套餐月费超过本次请求设置的最高价格上限。',
+    quota_exceeded_instances: '本次创建数量超出用户可用实例总数配额。',
+    quota_exceeded_daily_creates: '本次创建数量超出用户今日新建次数配额。',
+    price_unavailable_for_ceiling_check: '套餐价格暂不可用，无法执行价格上限核验。',
+    account_not_enabled: '所选云账号未启用或不存在。',
+    region_not_discovered: '所选区域尚未完成同步发现。',
+    linux_requires_ssh_key: 'Linux 实例必须选择已有 SSH 密钥或勾选创建时生成新密钥。',
+    ssh_key_not_found: '所选 SSH 密钥在当前区域下不存在或无权访问。',
+    invalid_ssh_key_id: 'SSH 密钥 ID 格式无效。',
+    template_not_found_or_unauthorized: '所选启动模板不存在或无权访问。',
+    invalid_template_id: '启动模板 ID 格式无效。',
+    bundle_not_available_in_region: '所选套餐在当前区域不可用。',
+    blueprint_not_found: '所选系统镜像不存在或不可用。',
+    grant_missing_or_expired: '当前账号/区域授权已失效或未分配。',
+    aws_service_quota_exceeded: 'AWS 区域 Lightsail Service Quota 不足。',
+  }
+  return map[code] || code
+}
+
 function resolveBlockerFieldId(blockerText: string): string | null {
   const lower = blockerText.toLowerCase()
   if (lower.includes('ssh') || lower.includes('密钥')) return 'create-ssh-key'
@@ -171,7 +198,7 @@ function resolveBlockerFieldId(blockerText: string): string | null {
   if (lower.includes('bundle') || lower.includes('套餐')) return 'create-bundle'
   if (lower.includes('blueprint') || lower.includes('镜像')) return 'create-blueprint'
   if (lower.includes('price') || lower.includes('费用') || lower.includes('预算')) return 'create-max-price'
-  if (lower.includes('quota') || lower.includes('配额') || lower.includes('数量')) return 'create-count'
+  if (lower.includes('no_user_quota') || lower.includes('quota') || lower.includes('配额') || lower.includes('数量')) return 'create-count'
   return null
 }
 
@@ -448,10 +475,15 @@ function resetIdempotencyKey() {
 async function refreshExecutionStatus() {
   if (!acceptedResult.value) return
   try {
-    if (acceptedResult.value.batch_id) {
+    const isLifecycleBatch =
+      Boolean(acceptedResult.value.batch_id) &&
+      Boolean(acceptedResult.value.status_url?.startsWith('/api/v1/batches/'))
+    if (isLifecycleBatch && acceptedResult.value.batch_id) {
       followedBatch.value = await computeApi.getBatch(acceptedResult.value.batch_id)
     } else if (acceptedResult.value.job_id) {
       followedJob.value = await computeApi.getJob(acceptedResult.value.job_id)
+    } else if (acceptedResult.value.batch_id) {
+      followedBatch.value = await computeApi.getBatch(acceptedResult.value.batch_id)
     }
   } catch (err) {
     if (err instanceof ApiError) localError.value = err
@@ -1097,7 +1129,7 @@ onBeforeUnmount(() => {
                 </div>
                 <ul v-if="previewResult.blockers.length > 0" class="cp-blocker-list">
                   <li v-for="b in previewResult.blockers" :key="b">
-                    <span>{{ b }}</span>
+                    <span>{{ formatBlockerLabel(b) }}</span>
                     <button
                       v-if="resolveBlockerFieldId(b)"
                       type="button"

@@ -1382,6 +1382,12 @@ fn map_sdk_instance(
         .and_then(|n| n.monthly_transfer())
         .and_then(|m| m.gb_per_month_allocated());
 
+    let mut tags = map_sdk_tags(inst.tags());
+    if let Some(kp) = inst.ssh_key_name().map(str::trim).filter(|s| !s.is_empty()) {
+        tags.entry("KeyPairName".to_string())
+            .or_insert_with(|| kp.to_string());
+    }
+
     Some(LightsailInstanceInfo {
         name,
         arn,
@@ -1397,7 +1403,7 @@ fn map_sdk_instance(
         ipv6_addresses,
         is_static_ip: inst.is_static_ip().unwrap_or(false),
         monthly_transfer_gb,
-        tags: map_sdk_tags(inst.tags()),
+        tags,
     })
 }
 
@@ -1415,6 +1421,10 @@ where
 {
     let code_str = err.code().unwrap_or("UnknownAwsError");
     let req_id = err.request_id().unwrap_or("-");
+    let detail_msg = err
+        .message()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| err.to_string());
     let upper = code_str.to_ascii_uppercase();
     let core_code = if upper.contains("ACCESSDENIED")
         || upper.contains("UNAUTHORIZED")
@@ -1428,12 +1438,24 @@ where
         ErrorCode::ProviderThrottled
     } else if upper.contains("NOTFOUND") {
         ErrorCode::NotFound
+    } else if upper.contains("OPERATIONFAILURE")
+        || upper.contains("INVALIDRESOURCESTATE")
+        || upper.contains("CONFLICT")
+        || upper.contains("ALREADYEXISTS")
+        || upper.contains("RESOURCEINUSE")
+    {
+        ErrorCode::ResourceConflict
+    } else if upper.contains("INVALIDINPUT")
+        || upper.contains("ACCOUNTSETUPINPROGRESS")
+        || upper.contains("REGIONSETUPINPROGRESS")
+    {
+        ErrorCode::ValidationError
     } else {
         ErrorCode::ProviderTimeout
     };
     let mut core = CoreError::new(
         core_code,
-        format!("Lightsail {op} failed ({code_str}, request_id={req_id}): {err}"),
+        format!("Lightsail {op} failed ({code_str}, request_id={req_id}): {detail_msg}"),
     );
     if req_id != "-" {
         core.aws_request_id = Some(req_id.to_string());
@@ -1447,6 +1469,10 @@ where
 {
     let code_str = err.code().unwrap_or("UnknownAwsError");
     let req_id = err.request_id().unwrap_or("-");
+    let detail_msg = err
+        .message()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| err.to_string());
     let upper = code_str.to_ascii_uppercase();
     let core_code = if upper.contains("ACCESSDENIED")
         || upper.contains("UNAUTHORIZED")
@@ -1457,12 +1483,14 @@ where
         ErrorCode::ProviderThrottled
     } else if upper.contains("NOSUCHRESOURCE") || upper.contains("NOTFOUND") {
         ErrorCode::NotFound
+    } else if upper.contains("ILLEGALARGUMENT") || upper.contains("INVALID") {
+        ErrorCode::ValidationError
     } else {
         ErrorCode::ProviderTimeout
     };
     let mut core = CoreError::new(
         core_code,
-        format!("ServiceQuotas {op} failed ({code_str}, request_id={req_id}): {err}"),
+        format!("ServiceQuotas {op} failed ({code_str}, request_id={req_id}): {detail_msg}"),
     );
     if req_id != "-" {
         core.aws_request_id = Some(req_id.to_string());

@@ -958,6 +958,42 @@ fn coalesce_port_families(items: &[ValidatedFirewallRule]) -> Vec<ValidatedFirew
     grouped.into_values().collect()
 }
 
+/// Infer the default AWS Lightsail SSH login username from a Linux blueprint ID.
+#[must_use]
+pub fn infer_linux_ssh_username(blueprint_id: &str) -> &'static str {
+    let bp = blueprint_id.trim().to_ascii_lowercase();
+    if bp.starts_with("amazon_linux")
+        || bp.starts_with("alma")
+        || bp.starts_with("opensuse")
+        || bp.starts_with("freebsd")
+    {
+        "ec2-user"
+    } else if bp.starts_with("debian") {
+        "admin"
+    } else if bp.starts_with("centos") || bp.contains("cpanel") {
+        "centos"
+    } else if bp.starts_with("ubuntu") || bp.contains("plesk") {
+        "ubuntu"
+    } else if bp.contains("wordpress")
+        || bp.contains("lamp")
+        || bp.contains("nodejs")
+        || bp.contains("nginx")
+        || bp.contains("django")
+        || bp.contains("drupal")
+        || bp.contains("joomla")
+        || bp.contains("magento")
+        || bp.contains("ghost")
+        || bp.contains("mean")
+        || bp.contains("redmine")
+        || bp.contains("gitlab")
+        || bp.contains("bitnami")
+    {
+        "bitnami"
+    } else {
+        "ubuntu"
+    }
+}
+
 /// Build the user-facing Linux SSH connection command (never includes private key material).
 #[must_use]
 pub fn build_linux_ssh_command(
@@ -1132,4 +1168,24 @@ pub async fn fetch_windows_rdp_plaintext_ephemeral(
         .map(|ip| ip.to_string());
 
     Ok((username, host, Some(3389), pw, now))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infer_linux_ssh_username_matches_lightsail_blueprints() {
+        assert_eq!(infer_linux_ssh_username("amazon_linux_2023"), "ec2-user");
+        assert_eq!(infer_linux_ssh_username("amazon_linux_2"), "ec2-user");
+        assert_eq!(infer_linux_ssh_username("alma_linux_9"), "ec2-user");
+        assert_eq!(infer_linux_ssh_username("ubuntu_24_04"), "ubuntu");
+        assert_eq!(infer_linux_ssh_username("debian_12"), "admin");
+        assert_eq!(infer_linux_ssh_username("centos_stream_9"), "centos");
+        assert_eq!(infer_linux_ssh_username("wordpress"), "bitnami");
+        assert_eq!(infer_linux_ssh_username("lamp_8"), "bitnami");
+        assert_eq!(infer_linux_ssh_username("plesk_ubuntu_18_0_48"), "ubuntu");
+        assert_eq!(infer_linux_ssh_username("cpanel_whm_linux"), "centos");
+        assert_eq!(infer_linux_ssh_username("custom_unknown"), "ubuntu");
+    }
 }

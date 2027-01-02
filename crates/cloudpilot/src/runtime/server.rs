@@ -20,7 +20,10 @@ use cp_core::{
     LightsailRegionInfo, RequestId, Role, Route53Client, SecretCipher, ServiceQuotaItem,
     ServiceQuotasClient, UserId, UserStatus, ValidatedEgressTarget,
 };
-use cp_db::db::{connect_pool_with_hygiene, DbPoolConfig, DbPools, DbRole};
+use cp_db::db::{
+    connect_pool_with_hygiene, run_migrations, verify_migrations_applied, DbPoolConfig, DbPools,
+    DbRole,
+};
 use cp_db::repos::{
     c01::C01Repo, c02::C02Repo, c03::C03Repo, c04::C04Repo, c05::C05Repo, c06::C06Repo,
     c07::C07Repo, c08::C08Repo, c09::C09Repo, c09::ReconcileJobRow, c11::C11Repo, d01::D01Repo,
@@ -308,6 +311,7 @@ pub struct RuntimeServices {
     pub d34_services: Arc<D34HttpServices>,
     pub allow_test_loopback_http: bool,
     pub lifecycle_orchestrator: Arc<LifecycleOrchestrator>,
+    pub lightsail_client: Arc<dyn LightsailClient>,
     pub job_queue: PgJobQueue,
     pub job_executor: Arc<dyn JobExecutor>,
 }
@@ -362,6 +366,34 @@ impl AppRuntime {
         Ok(connect_pool_with_hygiene(&cfg).await?)
     }
 
+    async fn ensure_migrations_applied(
+        config: &RuntimeConfig,
+        system_pool: &PgPool,
+    ) -> anyhow::Result<()> {
+        if verify_migrations_applied(system_pool).await.is_ok() {
+            return Ok(());
+        }
+        tracing::info!(
+            "database schema uninitialized or behind embedded migrations; running automatic migrations"
+        );
+        if let Ok(mig_url) = std::env::var("CP_MIGRATOR_DATABASE_URL") {
+            let trimmed = mig_url.trim();
+            if !trimmed.is_empty() {
+                let mut mig_cfg = DbPoolConfig::new(trimmed);
+                mig_cfg.max_connections = 2;
+                mig_cfg.acquire_timeout = config.db_acquire_timeout;
+                mig_cfg.expected_role = Some(DbRole::Migrator);
+                let mig_pool = connect_pool_with_hygiene(&mig_cfg).await?;
+                let res = run_migrations(&mig_pool).await;
+                mig_pool.close().await;
+                res?;
+                return Ok(());
+            }
+        }
+        run_migrations(system_pool).await?;
+        Ok(())
+    }
+
     pub async fn connect(
         config: RuntimeConfig,
         shutdown: CancellationToken,
@@ -378,6 +410,7 @@ impl AppRuntime {
             DbRole::System,
         )
         .await?;
+        Self::ensure_migrations_applied(&config, &system_pool).await?;
         let scanner_pool = Self::connect_role_pool(
             config.scanner_database_url.as_deref(),
             &app_pool,
@@ -440,6 +473,7 @@ impl AppRuntime {
             DbRole::System,
         )
         .await?;
+        Self::ensure_migrations_applied(&config, &system_pool).await?;
         let scanner_pool = Self::connect_role_pool(
             config.scanner_database_url.as_deref(),
             &app_pool,
@@ -984,7 +1018,7 @@ impl AppRuntime {
         let d34_services = Arc::new(D34HttpServices::from_repo(d34_repo, Arc::clone(&clock)));
 
         let preflight_executor = Some(Arc::new(
-            PreflightJobExecutor::new(Arc::clone(&bus), lightsail_client)
+            PreflightJobExecutor::new(Arc::clone(&bus), Arc::clone(&lightsail_client))
                 .with_d01_service(d01_worker_service)
                 .with_d02_repo(d02_repo)
                 .with_d03_service(d03_service)
@@ -1032,6 +1066,7 @@ impl AppRuntime {
             d34_services,
             allow_test_loopback_http,
             lifecycle_orchestrator,
+            lightsail_client,
             job_queue,
             job_executor,
         });
@@ -1726,7 +1761,8 @@ pub async fn serve_on_listener(
             format!("cloudpilot-worker-{}", AccountId::new_v4().0),
             svc.job_queue.clone(),
             Arc::clone(&svc.job_executor),
-        );
+        )
+        .with_lightsail(Arc::clone(&svc.lightsail_client));
         let worker_shutdown = runtime.shutdown.clone();
         let _ = runtime.spawn_tracked_task(async move {
             let _ = worker.run_until_shutdown(worker_shutdown).await;

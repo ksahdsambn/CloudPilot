@@ -1528,10 +1528,40 @@ impl ComputeNetworkService {
             request_id,
         );
 
-        let cloud_ports = self
+        let cloud_ports = match self
             .lightsail
             .get_instance_port_states(&ctx, &inst.cloud_name)
-            .await?;
+            .await
+        {
+            Ok(ports) => ports,
+            Err(err)
+                if matches!(
+                    err.code,
+                    ErrorCode::ResourceConflict | ErrorCode::ValidationError
+                ) =>
+            {
+                let cached_rules: Vec<FirewallRuleInput> = db_rules
+                    .iter()
+                    .map(|r| FirewallRuleInput {
+                        protocol: r.protocol.clone(),
+                        from_port: r.from_port,
+                        to_port: r.to_port,
+                        cidrs: r.cidrs.clone(),
+                        ipv6_cidrs: r.ipv6_cidrs.clone(),
+                        cidr_list_aliases: r.cidr_list_aliases.clone(),
+                    })
+                    .collect();
+                return Ok(InstanceFirewallState {
+                    instance_id: inst.id,
+                    rules: cached_rules,
+                    verified_at: now,
+                    version: inst.version,
+                    sync_state: "stale_instance_transition".to_string(),
+                    private_network_notice: HOST_PRIVATE_NETWORK_BOUNDARY_NOTICE.to_string(),
+                });
+            }
+            Err(err) => return Err(err),
+        };
         let live_rules = ports_to_firewall_rules(&cloud_ports);
 
         let sync_state = if db_rules.is_empty() {

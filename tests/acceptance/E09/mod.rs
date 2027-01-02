@@ -1881,7 +1881,7 @@ const userDataBase = process.argv[4];
 
 function startChromium(profileDir) {
   return new Promise((resolve, reject) => {
-    const proc = spawn('/usr/bin/chromium', [
+    const proc = spawn(process.env.CP_CHROMIUM_BIN || '/usr/bin/chromium', [
       '--headless=new',
       '--no-sandbox',
       '--disable-gpu',

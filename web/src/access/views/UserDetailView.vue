@@ -601,6 +601,7 @@ onMounted(() => {
   border-radius: 999px;
   background: var(--cp-border-strong);
   position: relative;
+  pointer-events: none;
   transition: background-color 160ms var(--cp-ease-enter);
 }
 

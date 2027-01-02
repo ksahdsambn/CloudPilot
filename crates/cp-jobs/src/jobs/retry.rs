@@ -87,10 +87,10 @@ pub fn classify_error(err: &CoreError, action_intent_written: bool) -> ErrorDisp
                 ErrorDisposition::TransientRetry
             }
         }
-        ErrorCode::ResourceConflict
-        | ErrorCode::QuotaExceeded
-        | ErrorCode::NotBootstrapped
-        | ErrorCode::InternalError => {
+        ErrorCode::ResourceConflict | ErrorCode::QuotaExceeded | ErrorCode::NotBootstrapped => {
+            ErrorDisposition::PermanentFail
+        }
+        ErrorCode::InternalError => {
             if action_intent_written {
                 ErrorDisposition::TimeoutOrAmbiguous
             } else if err.retryable {
@@ -165,4 +165,43 @@ pub fn compute_next_retry_at(
         }
     }
     Some(candidate)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_error_treats_resource_conflict_as_permanent_fail_even_after_intent() {
+        let conflict = CoreError::new(
+            ErrorCode::ResourceConflict,
+            "You cannot start an instance that is currently stopping.",
+        );
+        assert_eq!(
+            classify_error(&conflict, false),
+            ErrorDisposition::PermanentFail
+        );
+        assert_eq!(
+            classify_error(&conflict, true),
+            ErrorDisposition::PermanentFail
+        );
+
+        let quota = CoreError::new(ErrorCode::QuotaExceeded, "quota exceeded");
+        assert_eq!(
+            classify_error(&quota, true),
+            ErrorDisposition::PermanentFail
+        );
+
+        let timeout = CoreError::new(ErrorCode::ProviderTimeout, "timed out");
+        assert_eq!(
+            classify_error(&timeout, true),
+            ErrorDisposition::TimeoutOrAmbiguous
+        );
+
+        let internal = CoreError::new(ErrorCode::InternalError, "unexpected failure");
+        assert_eq!(
+            classify_error(&internal, true),
+            ErrorDisposition::TimeoutOrAmbiguous
+        );
+    }
 }

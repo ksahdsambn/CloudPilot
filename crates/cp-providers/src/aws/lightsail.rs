@@ -1302,6 +1302,10 @@ where
 {
     let code_str = err.code().unwrap_or("UnknownAwsError");
     let req_id = err.request_id().unwrap_or("-");
+    let detail_msg = err
+        .message()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| err.to_string());
     let upper = code_str.to_ascii_uppercase();
     let core_code = if upper.contains("ACCESSDENIED")
         || upper.contains("UNAUTHORIZED")
@@ -1318,12 +1322,24 @@ where
         ErrorCode::ProviderThrottled
     } else if upper.contains("NOTFOUND") {
         ErrorCode::NotFound
+    } else if upper.contains("OPERATIONFAILURE")
+        || upper.contains("INVALIDRESOURCESTATE")
+        || upper.contains("CONFLICT")
+        || upper.contains("ALREADYEXISTS")
+        || upper.contains("RESOURCEINUSE")
+    {
+        ErrorCode::ResourceConflict
+    } else if upper.contains("INVALIDINPUT")
+        || upper.contains("ACCOUNTSETUPINPROGRESS")
+        || upper.contains("REGIONSETUPINPROGRESS")
+    {
+        ErrorCode::ValidationError
     } else {
         ErrorCode::ProviderTimeout
     };
     let mut core = CoreError::new(
         core_code,
-        format!("Lightsail {op} failed ({code_str}, request_id={req_id}): {err}"),
+        format!("Lightsail {op} failed ({code_str}, request_id={req_id}): {detail_msg}"),
     );
     if req_id != "-" {
         core = core.with_aws_request_id(req_id);
@@ -1334,10 +1350,72 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aws_sdk_lightsail::error::{ErrorMetadata, SdkError};
+    use aws_sdk_lightsail::operation::start_instance::StartInstanceError;
 
     #[test]
     fn mutation_retry_policy_is_strictly_single_attempt() {
         assert_eq!(mutation_retry_config().max_attempts(), 1);
         assert_eq!(read_only_retry_config().max_attempts(), 4);
+    }
+
+    #[test]
+    fn map_lightsail_sdk_err_extracts_message_and_classifies_state_errors() {
+        let state_err = SdkError::service_error(
+            StartInstanceError::generic(
+                ErrorMetadata::builder()
+                    .code("OperationFailureException")
+                    .message("You cannot start an instance that is currently stopping.")
+                    .build(),
+            ),
+            aws_smithy_runtime_api::http::Response::new(
+                aws_smithy_runtime_api::http::StatusCode::try_from(400).unwrap(),
+                aws_smithy_types::body::SdkBody::empty(),
+            ),
+        );
+        let mapped = map_lightsail_sdk_err("StartInstance", &state_err);
+        assert_eq!(mapped.code, ErrorCode::ResourceConflict);
+        assert!(mapped
+            .message
+            .contains("You cannot start an instance that is currently stopping."));
+
+        let invalid_err = SdkError::service_error(
+            StartInstanceError::generic(
+                ErrorMetadata::builder()
+                    .code("InvalidInputException")
+                    .message("The specified port range is invalid.")
+                    .build(),
+            ),
+            aws_smithy_runtime_api::http::Response::new(
+                aws_smithy_runtime_api::http::StatusCode::try_from(400).unwrap(),
+                aws_smithy_types::body::SdkBody::empty(),
+            ),
+        );
+        let mapped_invalid = map_lightsail_sdk_err("PutInstancePublicPorts", &invalid_err);
+        assert_eq!(mapped_invalid.code, ErrorCode::ValidationError);
+        assert!(mapped_invalid
+            .message
+            .contains("The specified port range is invalid."));
+
+        let denied_err = SdkError::service_error(
+            StartInstanceError::generic(
+                ErrorMetadata::builder()
+                    .code("AccessDeniedException")
+                    .message("User is not authorized")
+                    .build(),
+            ),
+            aws_smithy_runtime_api::http::Response::new(
+                aws_smithy_runtime_api::http::StatusCode::try_from(403).unwrap(),
+                aws_smithy_types::body::SdkBody::empty(),
+            ),
+        );
+        let mapped_denied = map_lightsail_sdk_err("StartInstance", &denied_err);
+        assert_eq!(mapped_denied.code, ErrorCode::ProviderAccessDenied);
+        assert!(mapped_denied.message.contains("User is not authorized"));
+
+        let timeout_err: SdkError<StartInstanceError> =
+            SdkError::timeout_error("request timed out");
+        let mapped_timeout = map_lightsail_sdk_err("StartInstance", &timeout_err);
+        assert_eq!(mapped_timeout.code, ErrorCode::ProviderTimeout);
     }
 }

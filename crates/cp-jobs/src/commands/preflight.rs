@@ -1799,6 +1799,11 @@ fn reconstruct_prepared_create_command(
         platform,
         equivalence_group_key: None,
         ip_address_type: IpAddressType::Dualstack,
+        ssh_key_id: job
+            .input_ref
+            .get("ssh_key_id")
+            .and_then(Value::as_str)
+            .and_then(|s| Uuid::parse_str(s).ok()),
         key_pair_name: job
             .input_ref
             .get("key_pair_name")

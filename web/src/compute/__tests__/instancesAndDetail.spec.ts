@@ -838,6 +838,68 @@ describe('Compute Instances, Create & Detail Views', () => {
     expect((w.find('[data-testid="submit-create-btn"]').element as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('InstanceCreateView localizes no_user_quota_configured blocker and polls getJob when status_url is a creation batch', async () => {
+    setAuthenticatedUser(memberUser)
+    const router = makeRouter('/instances/create')
+    await router.isReady()
+    const getSpy = mockBaseComputeGets((path) => {
+      if (path === '/api/v1/jobs/{id}') {
+        return {
+          id: 'job_create_1',
+          job_type: 'create_instance',
+          status: 'running',
+          attempt_count: 1,
+          max_attempts: 3,
+          created_at: '2026-12-31T12:00:00Z',
+          updated_at: '2026-12-31T12:00:01Z',
+        }
+      }
+      return undefined
+    })
+    let previewCall = 0
+    vi.spyOn(apiClient, 'post').mockImplementation(async (path) => {
+      if (String(path) === '/api/v1/instances/preview') {
+        previewCall += 1
+        return {
+          eligible: previewCall > 1,
+          blockers: previewCall === 1 ? ['no_user_quota_configured'] : [],
+          count: 1,
+          price_available: true,
+          estimated_monthly_cost: { amount_minor: 5000000, scale: 6, currency: 'USD' },
+          quota_after: MOCK_QUOTA,
+          aws_service_quota_ok: true,
+        } as never
+      }
+      if (String(path) === '/api/v1/instances') {
+        return {
+          job_id: 'job_create_1',
+          batch_id: 'batch_create_1',
+          status: 'queued',
+          status_url: '/api/v1/instances/batches/batch_create_1',
+        } as never
+      }
+      throw new Error(`Unexpected POST ${String(path)}`)
+    })
+
+    const w = mount(InstanceCreateView, { global: { plugins: [router] } })
+    await flushPromises()
+    await w.find('[data-testid="create-ssh-key-select"]').setValue('ssh_1')
+    await flushPromises()
+
+    await w.find('[data-testid="preflight-preview-btn"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-testid="preflight-result-box"]').text()).toContain('当前用户尚未配置可用配额策略')
+    expect((w.find('[data-testid="submit-create-btn"]').element as HTMLButtonElement).disabled).toBe(true)
+
+    await w.find('[data-testid="preflight-preview-btn"]').trigger('click')
+    await flushPromises()
+    await w.find('[data-testid="submit-create-btn"]').trigger('click')
+    await flushPromises()
+
+    expect(getSpy).toHaveBeenCalledWith('/api/v1/jobs/{id}', expect.objectContaining({ params: { path: { id: 'job_create_1' } } }))
+    expect(getSpy).not.toHaveBeenCalledWith('/api/v1/batches/{id}', expect.anything())
+  })
+
   it('C-05/C-06: InstanceDetailView & InstanceConnectDrawer handle clipboard failure fallback and display quota-forbids-destroy reason instead of PROTECTION_LOCKED', async () => {
     setAuthenticatedUser(memberUser)
     const router = makeRouter('/instances/inst_unlocked_1')

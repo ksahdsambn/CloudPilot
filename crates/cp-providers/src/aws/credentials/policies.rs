@@ -225,7 +225,7 @@ pub fn build_setup_guidance(
                 ),
             ],
             security_notes: vec![
-                "Unattended auto-destroy requires BOTH ${MANAGED_PREFIX}* resource ARN prefix AND aws:ResourceTag/ManagedBy=CloudPilot condition.".to_string(),
+                "Unattended auto-destroy requires BOTH account-scoped Lightsail Instance ARN (arn:aws:lightsail:*:<account>:Instance/*) AND aws:ResourceTag/ManagedBy=CloudPilot condition (Lightsail ARNs use random UUIDs).".to_string(),
                 "Raw AWS list responses (Lightsail Get*, Route53 ListHostedZones) are filtered server-side by CloudPilot RBAC and PostgreSQL RLS.".to_string(),
             ],
         },

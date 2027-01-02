@@ -10,14 +10,14 @@ use cloudpilot::runtime::{
 };
 use cp_core::{ErrorCode, Role};
 use cp_db::db::{
-    connect_pool_with_hygiene, run_migrations, verify_migrations_applied, DbPoolConfig, DbPools,
-    MIGRATOR,
+    begin_default_deny_tx, connect_pool_with_hygiene, run_migrations, verify_migrations_applied,
+    DbPoolConfig, DbPools, MIGRATOR,
 };
 use cp_db::repos::c09::C09Repo;
 use cp_domain::identity::crypto::{build_totp_from_secret, decode_totp_base32};
 use cp_http::common::redaction::sanitize_audit_summary;
 use cp_jobs::operations::{
-    create_encrypted_backup, execute_isolated_restore, verify_backup_and_record,
+    create_encrypted_backup, execute_isolated_restore, sha256_bytes, verify_backup_and_record,
     LocalFilesystemBackupSink, RestoreBackupRequest, TracingBackupFailureNotifier,
     CURRENT_EXPECTED_SCHEMA_VERSION,
 };
@@ -858,5 +858,246 @@ async fn ops_upgrade_and_rollback() -> anyhow::Result<()> {
     pg_rollback.cleanup().await;
     pg_failed_upgrade.cleanup().await;
     pg_vn.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ops_cold_start_auto_migrates_empty_db() -> anyhow::Result<()> {
+    let pg = EphemeralPg::start().await?;
+    let tmp_secrets = TempDir::new()?;
+    let _rings = init_test_key_rings(tmp_secrets.path())?;
+
+    let mut vars = BTreeMap::new();
+    vars.insert("CP_LISTEN_ADDR".to_string(), "127.0.0.1:0".to_string());
+    vars.insert("CP_DATABASE_URL".to_string(), pg.admin_url.clone());
+    vars.insert(
+        "CP_SECRETS_DIR".to_string(),
+        tmp_secrets.path().display().to_string(),
+    );
+    vars.insert("CP_DNS_ENABLED".to_string(), "false".to_string());
+    vars.insert("CP_NOTIFICATIONS_ENABLED".to_string(), "false".to_string());
+    vars.insert("CP_SHUTDOWN_GRACE_MS".to_string(), "1500".to_string());
+    let cfg = RuntimeConfig::from_env_map(&vars)?;
+
+    let shutdown = CancellationToken::new();
+    let rt = AppRuntime::connect_with_retry(cfg, shutdown.clone(), Duration::from_secs(30)).await?;
+    let (addr, handle) = spawn_runtime_server(rt.clone()).await?;
+
+    let ready_resp = cp_sim::reqwest::Client::new()
+        .get(format!("http://{addr}/api/v1/system/health/ready"))
+        .send()
+        .await?;
+    assert_eq!(ready_resp.status(), 200);
+
+    let admin_pool = connect_pool_with_hygiene(&DbPoolConfig::new(&pg.admin_url)).await?;
+    assert_eq!(
+        verify_migrations_applied(&admin_pool).await?,
+        MIGRATOR.migrations.len()
+    );
+
+    shutdown.cancel();
+    let _ = handle.await?;
+    admin_pool.close().await;
+    pg.cleanup().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ops_single_dsn_superuser_enforces_forced_rls() -> anyhow::Result<()> {
+    let pg = EphemeralPg::start().await?;
+    let admin_pool = pg.connect_admin_and_migrate().await?;
+    let seed = seed_ops_fixture(&admin_pool).await?;
+
+    // Verify admin_pool indeed connects as a PostgreSQL superuser / bypassrls role (matching compose.yaml single-DSN).
+    let (is_super, is_bypass): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&admin_pool)
+            .await?;
+    assert!(
+        is_super || is_bypass,
+        "expected superuser/bypassrls admin connection for single-DSN regression test"
+    );
+
+    // Seed an isolated member user (zero grants, zero instances) plus API tokens for admin & isolated member.
+    let isolated_member_id = Uuid::new_v4();
+    let raw_admin_tok = "cp_live_e10_rls_single_dsn_admin";
+    let raw_member_tok = "cp_live_e10_rls_single_dsn_isolated_member";
+    {
+        let mut tx = admin_pool.begin().await?;
+        sqlx::query("SET LOCAL ROLE cp_migrator")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "SELECT set_config('app.current_user_id', $1, true),
+                    set_config('app.current_role', 'super_admin', true)",
+        )
+        .bind(seed.admin_id.0.to_string())
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO users (id, username, email, role, status, password_hash, mfa_required)
+             VALUES ($1, 'e10_isolated_member', 'e10_isolated_member@example.test', 'member', 'active', 'argon2id-test-hash', false)",
+        )
+        .bind(isolated_member_id)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO api_tokens (id, user_id, name, token_prefix, token_hash, scopes, user_token_version, expires_at)
+             VALUES
+                ($1, $2, 'e10-rls-admin-tok', 'cp_live_', $3, ARRAY['*'], 1, now() + interval '1 day'),
+                ($4, $5, 'e10-rls-member-tok', 'cp_live_', $6, ARRAY['accounts:read', 'instances:read'], 1, now() + interval '1 day')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(seed.admin_id.0)
+        .bind(sha256_bytes(raw_admin_tok.as_bytes()))
+        .bind(Uuid::new_v4())
+        .bind(isolated_member_id)
+        .bind(sha256_bytes(raw_member_tok.as_bytes()))
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+    }
+
+    // 1. begin_default_deny_tx on the superuser pool MUST drop role to cp_app and see 0 rows across RLS tables.
+    {
+        let mut deny_tx = begin_default_deny_tx(&admin_pool).await?;
+        let active_role: String = sqlx::query_scalar("SELECT current_user::text")
+            .fetch_one(&mut *deny_tx)
+            .await?;
+        assert_eq!(active_role, "cp_app");
+        let users_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&mut *deny_tx)
+            .await?;
+        let accounts_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cloud_accounts")
+            .fetch_one(&mut *deny_tx)
+            .await?;
+        let instances_cnt: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM instances")
+            .fetch_one(&mut *deny_tx)
+            .await?;
+        deny_tx.rollback().await?;
+        assert_eq!(users_cnt, 0, "default-deny tx must see 0 users");
+        assert_eq!(accounts_cnt, 0, "default-deny tx must see 0 cloud_accounts");
+        assert_eq!(instances_cnt, 0, "default-deny tx must see 0 instances");
+    }
+
+    // 2. Boot single-DSN AppRuntime (CP_DATABASE_URL = superuser pg.admin_url, exactly like compose.yaml).
+    let tmp_secrets = TempDir::new()?;
+    let _rings = init_test_key_rings(tmp_secrets.path())?;
+    let mut vars = BTreeMap::new();
+    vars.insert("CP_LISTEN_ADDR".to_string(), "127.0.0.1:0".to_string());
+    vars.insert("CP_DATABASE_URL".to_string(), pg.admin_url.clone());
+    vars.insert(
+        "CP_SECRETS_DIR".to_string(),
+        tmp_secrets.path().display().to_string(),
+    );
+    vars.insert("CP_BOOTSTRAPPED".to_string(), "true".to_string());
+    vars.insert("CP_DNS_ENABLED".to_string(), "false".to_string());
+    vars.insert("CP_NOTIFICATIONS_ENABLED".to_string(), "false".to_string());
+    vars.insert("CP_SHUTDOWN_GRACE_MS".to_string(), "1500".to_string());
+    let cfg = RuntimeConfig::from_env_map(&vars)?;
+
+    let shutdown = CancellationToken::new();
+    let rt = AppRuntime::connect_with_retry(cfg, shutdown.clone(), Duration::from_secs(30)).await?;
+    let (addr, handle) = spawn_runtime_server(rt.clone()).await?;
+
+    let member_auth = format!("Bearer {raw_member_tok}");
+    let admin_auth = format!("Bearer {raw_admin_tok}");
+
+    // Isolated member (0 grants, 0 instances) MUST see 0 accounts, 0 instances, and 404 on admin's account.
+    let m_accounts = send_raw_http(
+        addr,
+        "GET",
+        "/api/v1/accounts",
+        &[("Authorization", &member_auth)],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        m_accounts.status, 200,
+        "member accounts: {}",
+        m_accounts.body
+    );
+    let m_accounts_json: Value = serde_json::from_str(&m_accounts.body)?;
+    assert_eq!(
+        m_accounts_json["items"].as_array().map(Vec::len),
+        Some(0),
+        "isolated member must see 0 accounts, got {}",
+        m_accounts.body
+    );
+
+    let m_instances = send_raw_http(
+        addr,
+        "GET",
+        "/api/v1/instances",
+        &[("Authorization", &member_auth)],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        m_instances.status, 200,
+        "member instances: {}",
+        m_instances.body
+    );
+    let m_instances_json: Value = serde_json::from_str(&m_instances.body)?;
+    assert_eq!(
+        m_instances_json["items"].as_array().map(Vec::len),
+        Some(0),
+        "isolated member must see 0 instances, got {}",
+        m_instances.body
+    );
+
+    let m_account_detail = send_raw_http(
+        addr,
+        "GET",
+        &format!("/api/v1/accounts/{}", seed.account_id.0),
+        &[("Authorization", &member_auth)],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        m_account_detail.status, 404,
+        "isolated member must get 404 on ungranted account, got {} ({})",
+        m_account_detail.status, m_account_detail.body
+    );
+
+    // Super admin on the exact same single-DSN runtime MUST still see its cloud account and fleet instances.
+    let a_accounts = send_raw_http(
+        addr,
+        "GET",
+        "/api/v1/accounts",
+        &[("Authorization", &admin_auth)],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        a_accounts.status, 200,
+        "admin accounts: {}",
+        a_accounts.body
+    );
+    let a_accounts_json: Value = serde_json::from_str(&a_accounts.body)?;
+    assert_eq!(a_accounts_json["items"].as_array().map(Vec::len), Some(1));
+
+    let a_instances = send_raw_http(
+        addr,
+        "GET",
+        "/api/v1/instances",
+        &[("Authorization", &admin_auth)],
+        "",
+    )
+    .await?;
+    assert_eq!(
+        a_instances.status, 200,
+        "admin instances: {}",
+        a_instances.body
+    );
+    let a_instances_json: Value = serde_json::from_str(&a_instances.body)?;
+    assert_eq!(a_instances_json["items"].as_array().map(Vec::len), Some(3));
+
+    shutdown.cancel();
+    let _ = handle.await?;
+    admin_pool.close().await;
+    pg.cleanup().await;
     Ok(())
 }

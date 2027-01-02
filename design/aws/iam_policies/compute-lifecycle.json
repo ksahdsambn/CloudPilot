@@ -13,7 +13,7 @@
         "lightsail:PutInstancePublicPorts",
         "lightsail:SetIpAddressType"
       ],
-      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/ManagedBy": "CloudPilot"
@@ -26,7 +26,7 @@
       "Action": [
         "lightsail:GetInstanceAccessDetails"
       ],
-      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/ManagedBy": "CloudPilot"
@@ -39,7 +39,7 @@
       "Action": [
         "lightsail:CreateInstanceSnapshot"
       ],
-      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/ManagedBy": "CloudPilot",
@@ -48,21 +48,27 @@
       }
     },
     {
-      "Sid": "LightsailManagedStaticIpBindUnbind",
+      "Sid": "LightsailManagedStaticIpBindUnbindInstance",
       "Effect": "Allow",
       "Action": [
         "lightsail:AttachStaticIp",
         "lightsail:DetachStaticIp"
       ],
-      "Resource": [
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:StaticIp/${MANAGED_PREFIX}*"
-      ],
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/ManagedBy": "CloudPilot"
         }
       }
+    },
+    {
+      "Sid": "LightsailManagedStaticIpBindUnbindIp",
+      "Effect": "Allow",
+      "Action": [
+        "lightsail:AttachStaticIp",
+        "lightsail:DetachStaticIp"
+      ],
+      "Resource": "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:StaticIp/*"
     },
     {
       "Sid": "LightsailManagedDiskAttachDetach",
@@ -72,8 +78,8 @@
         "lightsail:DetachDisk"
       ],
       "Resource": [
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*"
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/*"
       ],
       "Condition": {
         "StringEquals": {
@@ -88,8 +94,8 @@
         "lightsail:CreateDiskSnapshot"
       ],
       "Resource": [
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*"
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/*"
       ],
       "Condition": {
         "StringEquals": {
@@ -105,8 +111,8 @@
         "lightsail:TagResource"
       ],
       "Resource": [
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/${MANAGED_PREFIX}*"
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/*"
       ],
       "Condition": {
         "StringEquals": {
@@ -122,12 +128,11 @@
         "lightsail:UntagResource"
       ],
       "Resource": [
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:StaticIp/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:KeyPair/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/${MANAGED_PREFIX}*",
-        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/${MANAGED_PREFIX}*"
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Instance/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:Disk/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:KeyPair/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:InstanceSnapshot/*",
+        "arn:aws:lightsail:*:${AWS_ACCOUNT_ID}:DiskSnapshot/*"
       ],
       "Condition": {
         "StringEquals": {

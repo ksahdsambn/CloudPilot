@@ -2908,7 +2908,7 @@ async fn get_account_permissions(
         Some(c) if c.status == PermissionCheckStatus::Verified => Vec::new(),
         Some(c) if !c.detail.is_empty() => vec![c.detail.clone()],
         _ => vec![
-            "auto_destroy_scoped capability not verified (requires ${MANAGED_PREFIX}* resource ARN prefix + aws:ResourceTag/ManagedBy=CloudPilot)".to_string(),
+            "auto_destroy_scoped capability not verified (requires account-scoped Instance/* ARN + aws:ResourceTag/ManagedBy=CloudPilot)".to_string(),
         ],
     };
 

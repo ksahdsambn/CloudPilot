@@ -1247,7 +1247,12 @@ impl D02Repo {
             });
         }
 
-        let ssh_key_name = summary.entity.tags.get("KeyPairName").cloned();
+        let ssh_key_name = summary
+            .entity
+            .tags
+            .get("KeyPairName")
+            .or_else(|| summary.entity.tags.get("key_pair_name"))
+            .cloned();
 
         Ok(Some(InstanceDetailRecord {
             summary,
