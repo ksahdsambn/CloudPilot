@@ -1,0 +1,29 @@
+cff-version: 1.2.0
+title: "CloudPilot: Self-Hosted Rust + Vue 3 Multi-Tenant AWS Lightsail Control Plane"
+message: "If you reference or build upon CloudPilot in documentation, engineering write-ups, or academic work, please cite it using this metadata."
+type: software
+authors:
+  - name: "CloudPilot Contributors"
+repository-code: "https://github.com/ksahdsambn/CloudPilot"
+url: "https://ksahdsambn.github.io/CloudPilot/"
+license: Apache-2.0
+version: "0.2.0"
+date-released: "2026-04-12"
+keywords:
+  - rust
+  - vue3
+  - aws-lightsail
+  - control-plane
+  - multi-tenant
+  - postgresql
+  - row-level-security
+  - traffic-monitoring
+  - ddns
+  - self-hosted
+  - docker
+abstract: >-
+  CloudPilot is a self-hosted native Rust and Vue 3 multi-tenant cloud control plane
+  for AWS Lightsail compute lifecycle management, PostgreSQL 17 Forced Row-Level Security
+  (RLS) isolation, 3-tier traffic metering with circuit-breaker and safe auto-destroy gates,
+  multi-provider DNS/DDNS synchronization, cost/credits/budgets visibility, multi-channel
+  notifications, and encrypted backup/restore.

@@ -1,0 +1,33 @@
+name: Feature Request / 功能建议
+description: Propose a new feature, enhancement, or integration / 提出新功能或优化建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share your idea to make CloudPilot even more useful. Please check the README roadmap and open issues first to avoid duplicates.
+
+        欢迎分享你的想法！提交前建议先查看 README 路线图及已有 Issue 以避免重复。
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case / 使用场景与痛点
+      description: Describe the workflow or operational problem you are trying to solve. / 描述希望解决的业务场景或运维痛点。
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution / 建议方案
+      description: Describe the desired behavior, UI/API interaction, or configuration options. / 描述期望的交互、接口行为或配置方式。
+    validations:
+      required: true
+
+  - type: textarea
+    id: security
+    attributes:
+      label: Security, RBAC & Safety Considerations / 安全、权限与防误删考量
+      description: Optional — how should this behave across super_admin, member, and readonly roles? / 可选：在三角色隔离与防误删门禁下应如何约束？

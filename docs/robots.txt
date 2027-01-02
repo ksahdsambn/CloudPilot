@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://ksahdsambn.github.io/CloudPilot/sitemap.xml

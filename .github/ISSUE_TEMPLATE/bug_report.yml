@@ -1,0 +1,61 @@
+name: Bug Report / 缺陷报告
+description: Report a reproducible bug in CloudPilot (backend, frontend, Docker, or docs) / 反馈可复现的程序缺陷
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping improve CloudPilot! Please **do not** include real credentials, secrets, or private keys. For security vulnerabilities, use **Security Advisories** instead.
+
+        感谢协助改进 CloudPilot！请**切勿**贴入真实密钥或凭据。如涉及安全漏洞，请使用仓库 **Security Advisories** 私密上报。
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area / 所属模块
+      options:
+        - Frontend Console (Vue 3) / 前端控制台
+        - Backend API & Auth (Rust / PG17 RLS) / 后端接口与权限隔离
+        - AWS Lightsail Compute / 云账号与实例管理
+        - Traffic Metering & Circuit Breaker / 流量计量与熔断
+        - Automation, Cron & IP Rotation / 自动化排程与换 IP
+        - DNS / DDNS Adapters / DNS 与动态解析
+        - Notifications & Cost Center / 通知中心与费用中心
+        - Docker / Deployment / Backup & Restore / 部署与备份恢复
+        - Documentation / 文档
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: CloudPilot Version & Architecture / 版本与架构
+      placeholder: "e.g., v0.2.0 (linux/amd64, Docker Compose + PostgreSQL 17)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description / 问题描述
+      description: Clearly describe what happened and what you expected to happen. / 简述实际现象与预期行为。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      placeholder: |
+        1. Go to '...'
+        2. Click on '...'
+        3. Observe error '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Logs or Screenshots / 脱敏日志或截图
+      description: Paste relevant redacted logs, HTTP status codes, or Request IDs (remove all tokens/keys). / 请脱敏后粘贴相关日志、错误码或截图。

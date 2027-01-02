@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation & Guides / 完整文档与部署手册
+    url: https://github.com/ksahdsambn/CloudPilot/tree/main/docs/release
+    about: Read Admin, User, API/IAM, Deployment, and Cost Disclosure guides. / 查阅管理员、用户、API/IAM、运维部署与费用披露手册。
+  - name: Security Vulnerability Disclosure / 安全漏洞私密上报
+    url: https://github.com/ksahdsambn/CloudPilot/security/advisories/new
+    about: Report security issues privately instead of opening a public issue. / 请通过 Security Advisories 私密提交安全漏洞。
+  - name: Community Discussions / 社区讨论与问答
+    url: https://github.com/ksahdsambn/CloudPilot/discussions
+    about: Ask questions, share deployment setups, and discuss roadmap ideas. / 提问交流、分享部署经验或参与路线图讨论。

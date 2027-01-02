@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CloudPilot — Self-Hosted Rust + Vue 3 Multi-Tenant AWS Lightsail Control Plane</title>
+  <meta name="description" content="CloudPilot is an open-source, self-hosted native Rust and Vue 3 multi-tenant AWS Lightsail control plane with PostgreSQL 17 Forced RLS, 3-tier traffic metering and circuit-breaker protection, 5 DNS/DDNS adapters, 5 notification channels, cost & credits tracking, and encrypted backups." />
+  <meta name="keywords" content="CloudPilot, AWS Lightsail, Rust, Vue 3, PostgreSQL 17, Forced RLS, multi-tenant cloud control plane, traffic circuit breaker, DDNS, Cloudflare DNS, Route 53, self-hosted, Docker, ARM64, open source" />
+  <meta name="author" content="CloudPilot Contributors" />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#004D40" />
+  <link rel="canonical" href="https://ksahdsambn.github.io/CloudPilot/" />
+  <link rel="icon" type="image/svg+xml" href="./assets/brand/logo-mark-rounded.svg" />
+  <link rel="apple-touch-icon" href="./assets/brand/logo-icon-512.png" />
+
+  <!-- Open Graph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="CloudPilot" />
+  <meta property="og:title" content="CloudPilot — Multi-Tenant AWS Lightsail Control Plane in Native Rust" />
+  <meta property="og:description" content="Self-hosted Rust + Vue 3 control plane for AWS Lightsail with PG17 Forced RLS, 3-tier traffic circuit-breaker, 5 DNS/DDNS adapters, 5 alert channels, cost/credits visibility, and encrypted backups." />
+  <meta property="og:url" content="https://ksahdsambn.github.io/CloudPilot/" />
+  <meta property="og:image" content="https://ksahdsambn.github.io/CloudPilot/assets/og-card-1200x630.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="CloudPilot Multi-Tenant AWS Lightsail Control Plane Overview Dashboard" />
+
+  <!-- Twitter / X Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="CloudPilot — Multi-Tenant AWS Lightsail Control Plane in Native Rust" />
+  <meta name="twitter:description" content="Self-hosted Rust + Vue 3 + PG17 Forced RLS control plane for AWS Lightsail with 3-tier traffic protection, multi-provider DDNS, cost tracking, and encrypted backups." />
+  <meta name="twitter:image" content="https://ksahdsambn.github.io/CloudPilot/assets/og-social-preview.png" />
+
+  <!-- Structured Data (Schema.org SoftwareApplication + FAQPage) -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "CloudPilot",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux (amd64, arm64) via Docker Compose",
+        "softwareVersion": "0.2.0",
+        "license": "https://www.apache.org/licenses/LICENSE-2.0",
+        "url": "https://ksahdsambn.github.io/CloudPilot/",
+        "codeRepository": "https://github.com/ksahdsambn/CloudPilot",
+        "downloadUrl": "https://github.com/ksahdsambn/CloudPilot/releases/latest",
+        "image": "https://ksahdsambn.github.io/CloudPilot/assets/og-social-preview.png",
+        "description": "Self-hosted native Rust and Vue 3 multi-tenant AWS Lightsail control plane with PostgreSQL 17 Forced Row-Level Security (RLS), 3-tier traffic metering and circuit-breaker protection, multi-provider DNS/DDNS, cost/credits tracking, and encrypted backups.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How does CloudPilot isolate multiple users sharing a single AWS account?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "CloudPilot implements Shared Mode B backed by PostgreSQL 17 Forced Row-Level Security (RLS) on a non-BYPASSRLS role. Every transaction binds app.user_id and app.user_role, returning uniform 404 on cross-tenant access."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does CloudPilot depend on Cloudflare Workers or D1?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. CloudPilot runs as a native Rust binary paired with PostgreSQL 17 via Docker Compose. Cloudflare DNS is strictly optional and disabled by default."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does CloudPilot support ARM64 hosts such as AWS Graviton or Raspberry Pi?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Multi-arch Alpine 3.21 container images for both linux/amd64 and linux/arm64 are published to ghcr.io/ksahdsambn/cloudpilot."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --bg: #EDF4F9;
+      --surface: #FFFFFF;
+      --surface-muted: #F4F7FA;
+      --text: #080B0D;
+      --text-2: #303B50;
+      --muted: #526176;
+      --border: #D5E2EC;
+      --primary: #005747;
+      --primary-hover: #004337;
+      --accent: #22C993;
+      --hero-bg: linear-gradient(135deg, #071A1D 0%, #0A312B 52%, #0B1B29 100%);
+      --radius: 18px;
+      --shadow: 0 8px 24px rgba(15, 36, 56, 0.08);
+      --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--font);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1180px; margin: 0 auto; padding: 0 24px; }
+
+    header.nav {
+      position: sticky; top: 0; z-index: 40;
+      background: rgba(255, 255, 255, 0.92);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      display: flex; align-items: center; justify-content: space-between;
+      min-height: 64px; gap: 16px; flex-wrap: wrap;
+    }
+    .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: 20px; color: var(--text); }
+    .brand:hover { text-decoration: none; }
+    .nav-links { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; font-size: 14px; font-weight: 600; }
+    .nav-links a { color: var(--text-2); }
+    .nav-links a.cta {
+      background: var(--primary); color: #FFF; padding: 8px 16px; border-radius: 10px;
+    }
+    .nav-links a.cta:hover { background: var(--primary-hover); text-decoration: none; }
+
+    .hero {
+      background: var(--hero-bg);
+      color: #F2FAFC;
+      padding: 64px 0 56px;
+      border-bottom: 1px solid rgba(46, 229, 168, 0.18);
+    }
+    .hero-grid { display: grid; grid-template-columns: 1.08fr 1fr; gap: 36px; align-items: center; }
+    .eyebrow {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 13px; border-radius: 999px;
+      background: rgba(34, 201, 147, 0.15); border: 1px solid rgba(109, 255, 219, 0.32);
+      color: #6DFFDB; font-size: 12.5px; font-weight: 700; margin-bottom: 16px;
+    }
+    .hero h1 { font-size: 42px; line-height: 1.15; letter-spacing: -0.03em; margin-bottom: 14px; }
+    .hero .lead { font-size: 17px; color: #C5DBE6; margin-bottom: 10px; }
+    .hero .lead-zh { font-size: 15px; color: #8FB2C2; margin-bottom: 24px; }
+    .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 22px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 12px 20px; border-radius: 12px; font-weight: 700; font-size: 15px;
+      border: 1px solid transparent; transition: transform 0.15s ease;
+    }
+    .btn:hover { text-decoration: none; transform: translateY(-1px); }
+    .btn-primary { background: #22C993; color: #05261F; }
+    .btn-secondary { background: rgba(255,255,255,0.08); color: #F2FAFC; border-color: rgba(255,255,255,0.22); }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+    .stat {
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(109,255,219,0.2);
+      border-radius: 12px; padding: 12px 14px;
+    }
+    .stat strong { display: block; font-size: 20px; color: #6DFFDB; }
+    .stat span { font-size: 12px; color: #B4CEDB; }
+    .hero-img img {
+      width: 100%; border-radius: 16px;
+      box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+      border: 1px solid rgba(255,255,255,0.18);
+      display: block;
+    }
+
+    section { padding: 56px 0; }
+    section.alt { background: #FFFFFF; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+    h2 { font-size: 28px; letter-spacing: -0.02em; margin-bottom: 8px; }
+    .sec-sub { color: var(--muted); font-size: 15px; margin-bottom: 28px; }
+
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 22px; box-shadow: var(--shadow);
+    }
+    .alt .card { background: var(--surface-muted); box-shadow: none; }
+    .card h3 { font-size: 17px; margin-bottom: 8px; color: var(--text); }
+    .card p { font-size: 14px; color: var(--text-2); }
+    .shot-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow);
+    }
+    .shot-card img { width: 100%; display: block; }
+    .shot-card .cap { padding: 14px 18px; font-size: 14px; color: var(--text-2); }
+    .shot-card .cap strong { display: block; color: var(--text); margin-bottom: 3px; }
+
+    .diagram-stack { display: flex; flex-direction: column; gap: 22px; }
+    .diagram-stack img {
+      width: 100%; border-radius: 18px; border: 1px solid var(--border);
+      box-shadow: var(--shadow); display: block; background: #FFF;
+    }
+
+    pre {
+      background: #0B161A; color: #E4F5F0; border-radius: 14px;
+      padding: 20px 22px; overflow-x: auto; font-family: var(--mono);
+      font-size: 13.5px; line-height: 1.65; border: 1px solid #1C3A36;
+    }
+    table { width: 100%; border-collapse: collapse; background: var(--surface); border-radius: 14px; overflow: hidden; border: 1px solid var(--border); }
+    th, td { text-align: left; padding: 13px 16px; border-bottom: 1px solid var(--border); font-size: 14px; }
+    th { background: var(--surface-muted); font-weight: 700; color: var(--text); }
+
+    footer {
+      padding: 40px 0; color: var(--muted); font-size: 13.5px;
+      border-top: 1px solid var(--border); background: #FFFFFF;
+    }
+    .foot-inner { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; }
+
+    @media (max-width: 900px) {
+      .hero-grid, .grid-3, .grid-2 { grid-template-columns: 1fr; }
+      .stats { grid-template-columns: repeat(2, 1fr); }
+      .hero h1 { font-size: 32px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#top">
+        <img src="./assets/brand/logo-mark.svg" alt="CloudPilot Logo" width="36" height="24" />
+        <span>CloudPilot</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#screenshots">Screenshots</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#zh-cn">简体中文</a>
+        <a class="cta" href="https://github.com/ksahdsambn/CloudPilot" rel="noopener">GitHub Repo</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div>
+          <div class="eyebrow">OPEN SOURCE · APACHE-2.0 · v0.2.0</div>
+          <h1>Multi-Tenant AWS Lightsail Control Plane in Native Rust</h1>
+          <p class="lead">
+            Self-hosted Rust + Vue 3 + PostgreSQL 17 control plane with Forced RLS isolation, 3-tier traffic circuit-breaker protection, 5 DNS/DDNS adapters, 5 alert channels, cost/credits visibility, and encrypted backups.
+          </p>
+          <p class="lead-zh">
+            原生 Rust + Vue 3 自托管多租户 AWS Lightsail 云控制平面 · PG17 强制行级安全隔离 · 三级流量熔断 · 五种 DNS 与通知渠道 · 加密备份恢复
+          </p>
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/ksahdsambn/CloudPilot">View on GitHub</a>
+            <a class="btn btn-secondary" href="https://github.com/ksahdsambn/CloudPilot/releases/latest">Release v0.2.0</a>
+            <a class="btn btn-secondary" href="#zh-cn">简体中文介绍</a>
+          </div>
+          <div class="stats">
+            <div class="stat"><strong>61.59 KiB</strong><span>Gzipped Initial JS</span></div>
+            <div class="stat"><strong>344 ms</strong><span>Cold Median LCP</span></div>
+            <div class="stat"><strong>55 Views</strong><span>Responsive Console</span></div>
+            <div class="stat"><strong>amd64/arm64</strong><span>Multi-Arch Alpine</span></div>
+          </div>
+        </div>
+        <div class="hero-img">
+          <img src="./assets/screenshots/showcase-collage.png" alt="CloudPilot v0.2.0 Overview Dashboard and Multi-Region Instances Grid" />
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="wrap">
+        <h2>Core Capabilities</h2>
+        <p class="sec-sub">Built for safe multi-tenant AWS account sharing, predictable traffic governance, and zero cloud-vendor lock-in.</p>
+        <div class="grid-3">
+          <article class="card">
+            <h3>PG17 Forced RLS &amp; Shared Mode B</h3>
+            <p>Three roles (<code>super_admin</code>, <code>member</code>, <code>readonly</code>) enforced at the PostgreSQL layer with uniform <code>404</code> cross-tenant isolation, 14-dimensional atomic quotas, Argon2id, mandatory admin MFA, and 5-minute re-auth + <code>X-Confirmation-Token</code>.</p>
+          </article>
+          <article class="card">
+            <h3>Dual AWS Auth &amp; Full Lightsail Ops</h3>
+            <p>Connect accounts via IAM Access Keys or STS <code>AssumeRole</code> (<code>ExternalId</code>). Manage instances, batch actions, templates, SSH keys, guarded RDP reveal, firewalls, snapshots, static IPs, and disks across regions.</p>
+          </article>
+          <article class="card">
+            <h3>3-Tier Traffic &amp; Safe Auto-Destroy</h3>
+            <p>300s paired buckets with anti-double-halving for 6 half-allowance regions, instance/user/shared-pool ledgers, hard circuit-breaker locks, and 3-sample + pre-notice receipt + cancellable 30m countdown auto-destroy.</p>
+          </article>
+          <article class="card">
+            <h3>5 DNS Adapters &amp; 5 Alert Channels</h3>
+            <p>Cloudflare DNS, AWS Route 53, Alibaba Cloud DNS, Tencent DNSPod, and Signed Webhook; plus Telegram, Bark, Email SMTP, Discord, and Signed Webhook with transactional outbox and SSRF egress protection.</p>
+          </article>
+          <article class="card">
+            <h3>Honest Cost, Credits &amp; Budgets</h3>
+            <p>Cost Explorer trends with query cost notice, <code>billing:GetCredits</code> without zero-filling missing permissions, multi-currency AWS &amp; panel budgets. Delayed bills never trigger stopping or destruction.</p>
+          </article>
+          <article class="card">
+            <h3>Encrypted Backups &amp; Zero Lock-In</h3>
+            <p>Two containers (<code>cloudpilot</code> + <code>postgres:17-alpine</code>), daily AES-GCM <code>.cpbak</code> backups, clean-host recovery with session revocation and job reconciliation, and full operation with Cloudflare disabled.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots" class="alt">
+      <div class="wrap">
+        <h2>Interface Showcase</h2>
+        <p class="sec-sub">Genuine CloudPilot v0.2.0 console views across desktop and mobile viewports.</p>
+        <div class="grid-2">
+          <div class="shot-card">
+            <img src="./assets/screenshots/overview.png" alt="CloudPilot Overview Dashboard" loading="lazy" />
+            <div class="cap"><strong>Overview Dashboard</strong>Fleet KPIs, inbound/outbound traffic trends, regional distribution donut, and live SSE alerts.</div>
+          </div>
+          <div class="shot-card">
+            <img src="./assets/screenshots/instances.png" alt="CloudPilot Instances Fleet View" loading="lazy" />
+            <div class="cap"><strong>Compute Fleet &amp; Batch Control</strong>Quota pill, status filters, card/table toggle, traffic bars, and atomic batch actions.</div>
+          </div>
+          <div class="shot-card">
+            <img src="./assets/screenshots/instance-detail.png" alt="CloudPilot Instance Detail Console" loading="lazy" />
+            <div class="cap"><strong>Instance Detail Workspace</strong>6-tab console, SSH/RDP drawer, protection locks, and strict separation of unmonitor vs. destroy.</div>
+          </div>
+          <div class="shot-card">
+            <img src="./assets/screenshots/login-passkey.png" alt="CloudPilot Login and Passkey Gate" loading="lazy" />
+            <div class="cap"><strong>Authentication &amp; Passkey Gate</strong>Argon2id login, one-click WebAuthn Passkey authentication, and mandatory super-admin MFA.</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture">
+      <div class="wrap">
+        <h2>Architecture &amp; Safety Pipelines</h2>
+        <p class="sec-sub">7-crate acyclic Rust workspace, PostgreSQL 17 Forced RLS tenant boundary, and zero-false-positive traffic safety pipeline.</p>
+        <div class="diagram-stack">
+          <img src="./assets/diagrams/architecture.png" alt="CloudPilot System Architecture and 7-Crate Acyclic Rust Workspace" loading="lazy" />
+          <img src="./assets/diagrams/security-rls-isolation.png" alt="CloudPilot Shared Mode B Multi-Tenant Isolation and Defense-in-Depth" loading="lazy" />
+          <img src="./assets/diagrams/traffic-safety-pipeline.png" alt="CloudPilot 3-Tier Traffic Ledger, Circuit-Breaker Lock and Safe Auto-Destroy Pipeline" loading="lazy" />
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="alt">
+      <div class="wrap">
+        <h2>Quick Start (Docker Compose)</h2>
+        <p class="sec-sub">Deploy cleanly on any Linux amd64 or arm64 host in 8 commands, or pull the prebuilt image from GHCR.</p>
+        <pre><code>git clone https://github.com/ksahdsambn/CloudPilot.git
+cd CloudPilot
+cp .env.example .env
+./scripts/init-secrets
+docker compose config --quiet
+docker compose up -d
+docker compose ps
+docker compose exec cloudpilot cloudpilot admin bootstrap</code></pre>
+      </div>
+    </section>
+
+    <section id="zh-cn">
+      <div class="wrap">
+        <h2>简体中文介绍 · CloudPilot</h2>
+        <p class="sec-sub">原生 Rust + Vue 3 多租户 AWS Lightsail 控制平面 — 面向团队、工作室、实验室与自托管运维。</p>
+        <div class="grid-2" style="margin-bottom: 24px;">
+          <article class="card">
+            <h3>核心特点与工程优势</h3>
+            <p>采用 7 模块无环原生 Rust 工作区与 PostgreSQL 17 强制 RLS（跨租户统一返回 <code>404</code>），支持共享模式 B 账号分发、14 维原子并发配额、Access Key / STS <code>AssumeRole</code> 双凭据、300 秒进出配对桶与 6 个半额度区域防重复折半、全路径流量熔断锁、连续 3 次完整采样 + 预告回执门禁自动销毁、5 种 DNS/DDNS 适配器、5 种通知渠道及每日加密 <code>.cpbak</code> 备份恢复。</p>
+          </article>
+          <article class="card">
+            <h3>适用范围与透明边界</h3>
+            <p>适用于多人共享 AWS 账号的研发团队、轻量云运维/MSP、教学实验沙箱及流量敏感型自托管节点。当前版本专注交付 <strong>AWS Lightsail</strong>（及配套 STS/Cost/Budgets/Credits/Route 53），完全不依赖 Cloudflare Workers/D1（关闭 Cloudflare DNS 仍完整运行）。后续版本将逐步扩展至多云算力平台，详见仓库完整中文文档。</p>
+          </article>
+        </div>
+        <table>
+          <thead>
+            <tr><th>资源入口</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><a href="https://github.com/ksahdsambn/CloudPilot#简体中文">GitHub 完整双语 README</a></td><td>完整英文 + 简体中文图文介绍、优势对比、FAQ 与品牌套件</td></tr>
+            <tr><td><a href="https://github.com/ksahdsambn/CloudPilot/tree/main/docs/release">正式发布文档集合</a></td><td>管理员手册、用户手册、开放 API 与最小 IAM 策略、运维恢复与费用风险披露</td></tr>
+            <tr><td><a href="https://github.com/ksahdsambn/CloudPilot/releases/latest">最新正式版 v0.2.0</a></td><td>双架构容器镜像 <code>ghcr.io/ksahdsambn/cloudpilot:v0.2.0</code>（amd64 / arm64）</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap foot-inner">
+      <div><strong>CloudPilot</strong> · Apache License 2.0 · Ported &amp; re-architected with MIT attribution to CloudFuse.</div>
+      <div>
+        <a href="https://github.com/ksahdsambn/CloudPilot">GitHub</a> ·
+        <a href="https://github.com/ksahdsambn/CloudPilot/releases">Releases</a> ·
+        <a href="https://github.com/ksahdsambn/CloudPilot/blob/main/SECURITY.md">Security</a> ·
+        <a href="https://github.com/ksahdsambn/CloudPilot/blob/main/CONTRIBUTING.md">Contributing</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
