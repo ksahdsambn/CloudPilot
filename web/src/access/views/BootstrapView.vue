@@ -416,7 +416,7 @@ onMounted(() => {
           class="cp-tab-btn"
           :class="{ active: mfaTab === 'totp' }"
           data-testid="bs-mfa-tab-totp"
-          @click="mfaTab = 'totp'"
+          @click="mfaTab = 'totp'; localError = null; formValidationError = ''"
         >
           绑定 TOTP 认证器
         </button>
@@ -425,11 +425,15 @@ onMounted(() => {
           class="cp-tab-btn"
           :class="{ active: mfaTab === 'passkey' }"
           data-testid="bs-mfa-tab-passkey"
-          @click="mfaTab = 'passkey'"
+          @click="mfaTab = 'passkey'; localError = null; formValidationError = ''"
         >
           注册 Passkey 硬件密钥
         </button>
       </div>
+
+      <p v-if="formValidationError" class="cp-field-error" role="alert">
+        {{ formValidationError }}
+      </p>
 
       <div v-if="mfaTab === 'totp'" class="cp-form-stack">
         <div v-if="totpSetup" class="cp-form-stack">

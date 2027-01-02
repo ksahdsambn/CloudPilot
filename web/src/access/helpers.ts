@@ -517,13 +517,39 @@ function bufferToBase64Url(buf: ArrayBuffer | ArrayBufferView): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+function stripNullFields(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(stripNullFields)
+  }
+  if (value && typeof value === 'object' && !(value instanceof Uint8Array) && !(value instanceof ArrayBuffer)) {
+    const out: Record<string, unknown> = {}
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (val !== null && val !== undefined) {
+        out[key] = stripNullFields(val)
+      }
+    }
+    return out
+  }
+  return value
+}
+
+function unwrapPublicKeyOptions(publicKeyOptions: Record<string, unknown>): Record<string, unknown> {
+  const cloned = structuredClone(publicKeyOptions) as Record<string, unknown>
+  const nested = cloned.publicKey
+  const raw =
+    nested && typeof nested === 'object' && !Array.isArray(nested)
+      ? (nested as Record<string, unknown>)
+      : cloned
+  return stripNullFields(raw) as Record<string, unknown>
+}
+
 export async function runPasskeyRegistration(
   publicKeyOptions: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   if (!isWebAuthnSupported()) {
     throw new Error('当前浏览器或环境不支持 WebAuthn Passkey')
   }
-  const opts = structuredClone(publicKeyOptions) as Record<string, unknown>
+  const opts = unwrapPublicKeyOptions(publicKeyOptions)
   if (typeof opts.challenge === 'string') {
     opts.challenge = base64UrlToUint8Array(opts.challenge)
   }
@@ -543,14 +569,19 @@ export async function runPasskeyRegistration(
   if (!cred) {
     throw new Error('用户取消了 Passkey 创建')
   }
-  const resp = cred.response as AuthenticatorAttestationResponse
+  const resp = cred.response as AuthenticatorAttestationResponse & {
+    getTransports?: () => string[]
+  }
+  const transports = typeof resp.getTransports === 'function' ? resp.getTransports() : undefined
   return {
     id: cred.id,
     rawId: bufferToBase64Url(cred.rawId),
     type: cred.type,
+    extensions: typeof cred.getClientExtensionResults === 'function' ? cred.getClientExtensionResults() : {},
     response: {
       clientDataJSON: bufferToBase64Url(resp.clientDataJSON),
       attestationObject: bufferToBase64Url(resp.attestationObject),
+      ...(Array.isArray(transports) && transports.length > 0 ? { transports } : {}),
     },
   }
 }
@@ -561,7 +592,7 @@ export async function runPasskeyAssertion(
   if (!isWebAuthnSupported()) {
     throw new Error('当前浏览器或环境不支持 WebAuthn Passkey')
   }
-  const opts = structuredClone(publicKeyOptions) as Record<string, unknown>
+  const opts = unwrapPublicKeyOptions(publicKeyOptions)
   if (typeof opts.challenge === 'string') {
     opts.challenge = base64UrlToUint8Array(opts.challenge)
   }
@@ -582,11 +613,12 @@ export async function runPasskeyAssertion(
     id: cred.id,
     rawId: bufferToBase64Url(cred.rawId),
     type: cred.type,
+    extensions: typeof cred.getClientExtensionResults === 'function' ? cred.getClientExtensionResults() : {},
     response: {
       clientDataJSON: bufferToBase64Url(resp.clientDataJSON),
       authenticatorData: bufferToBase64Url(resp.authenticatorData),
       signature: bufferToBase64Url(resp.signature),
-      userHandle: resp.userHandle ? bufferToBase64Url(resp.userHandle) : null,
+      ...(resp.userHandle ? { userHandle: bufferToBase64Url(resp.userHandle) } : {}),
     },
   }
 }

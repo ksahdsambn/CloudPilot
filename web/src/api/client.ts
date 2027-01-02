@@ -71,6 +71,8 @@ export interface ApiRequestOptions<Op = unknown> {
   confirmationToken?: string
   /** Explicit X-Request-Id header if caller wants correlation before response arrives. */
   requestId?: string
+  /** Set true to skip the global onRequestError hook (e.g. silent auth probes or views with local ErrorBanner). */
+  suppressGlobalError?: boolean
 }
 
 type HasRequiredBody<Op> = Op extends { requestBody: { content: { 'application/json': unknown } } } ? true : false
@@ -376,7 +378,9 @@ export class ApiClient {
         this.hooks.onRateLimited?.(apiError)
       }
 
-      this.hooks.onRequestError?.(apiError)
+      if (!options?.suppressGlobalError) {
+        this.hooks.onRequestError?.(apiError)
+      }
       throw apiError
     }
 

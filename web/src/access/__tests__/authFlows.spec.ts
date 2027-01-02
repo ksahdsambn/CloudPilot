@@ -9,6 +9,7 @@ import LoginView from '../views/LoginView.vue'
 import InviteAcceptView from '../views/InviteAcceptView.vue'
 import PasswordResetView from '../views/PasswordResetView.vue'
 import SecuritySettingsView from '../views/SecuritySettingsView.vue'
+import { runPasskeyAssertion, runPasskeyRegistration } from '../helpers'
 import { buildQrSvg } from '../qr'
 
 function makeTestRouter(initialPath = '/login') {
@@ -45,11 +46,100 @@ describe('Access Auth & Security Flows', () => {
     vi.useRealTimers()
   })
 
-  it('renders valid QR SVG for TOTP enrollment', () => {
-    const svg = buildQrSvg('otpauth://totp/CloudPilot:admin?secret=JBSWY3DPEHPK3PXP&issuer=CloudPilot')
-    expect(svg).not.toBeNull()
-    expect(svg).toContain('<svg')
-    expect(svg).toContain('<rect')
+  it('renders valid QR SVG for short, production-length (Version >= 7), and long TOTP URIs with 4-module quiet zone', () => {
+    const shortSvg = buildQrSvg('otpauth://totp/CloudPilot:admin?secret=JBSWY3DPEHPK3PXP&issuer=CloudPilot')
+    expect(shortSvg).not.toBeNull()
+    expect(shortSvg).toContain('<svg')
+    expect(shortSvg).toContain('<rect')
+
+    const prodSizedUri =
+      'otpauth://totp/CloudPilot:admin%40prod.cloudpilot.example.org?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=CloudPilot&algorithm=SHA1&digits=6&period=30'
+    const prodSvg = buildQrSvg(prodSizedUri, 184)
+    expect(prodSvg).not.toBeNull()
+    // 153 bytes -> Version 9 ECC M (max 180 bytes) -> 53x53 + 8 (4-module quiet zone each side) = 61x61
+    expect(prodSvg).toContain('viewBox="0 0 61 61"')
+
+    const longUri =
+      'otpauth://totp/CloudPilot:very-long-administrator-email-address%40production.subdomain.example.org?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=CloudPilotEnterpriseConsole&algorithm=SHA1&digits=6&period=30'
+    const longSvg = buildQrSvg(longUri, 184)
+    expect(longSvg).not.toBeNull()
+    expect(longSvg).toContain('<rect')
+  })
+
+  it('unwraps webauthn-rs nested publicKey options for Passkey registration and assertion', async () => {
+    const createMock = vi.fn(async (options: CredentialCreationOptions) => {
+      expect(options.publicKey).toBeDefined()
+      expect(options.publicKey?.challenge).toBeInstanceOf(Uint8Array)
+      expect(options.publicKey?.user?.id).toBeInstanceOf(Uint8Array)
+      expect(options.publicKey?.excludeCredentials?.[0]?.id).toBeInstanceOf(Uint8Array)
+      expect((options.publicKey?.extensions as Record<string, unknown>)?.uvm).toBeUndefined()
+      return {
+        id: 'cred_reg_1',
+        rawId: new Uint8Array([1, 2, 3, 4]).buffer,
+        type: 'public-key',
+        getClientExtensionResults: () => ({ credProps: { rk: true } }),
+        response: {
+          clientDataJSON: new Uint8Array([10, 20]).buffer,
+          attestationObject: new Uint8Array([30, 40]).buffer,
+          getTransports: () => ['internal'],
+        },
+      } as unknown as PublicKeyCredential
+    })
+
+    const getMock = vi.fn(async (options: CredentialRequestOptions) => {
+      expect(options.publicKey).toBeDefined()
+      expect(options.publicKey?.challenge).toBeInstanceOf(Uint8Array)
+      expect(options.publicKey?.allowCredentials?.[0]?.id).toBeInstanceOf(Uint8Array)
+      return {
+        id: 'cred_auth_1',
+        rawId: new Uint8Array([5, 6, 7]).buffer,
+        type: 'public-key',
+        getClientExtensionResults: () => ({}),
+        response: {
+          clientDataJSON: new Uint8Array([11, 12]).buffer,
+          authenticatorData: new Uint8Array([13, 14]).buffer,
+          signature: new Uint8Array([15, 16]).buffer,
+          userHandle: new Uint8Array([17, 18]).buffer,
+        },
+      } as unknown as PublicKeyCredential
+    })
+
+    vi.stubGlobal('navigator', {
+      credentials: {
+        create: createMock,
+        get: getMock,
+      },
+    })
+
+    const regResult = await runPasskeyRegistration({
+      publicKey: {
+        rp: { name: 'CloudPilot', id: 'cloudpilot.example.com' },
+        user: { id: 'dXNlcl8x', name: 'admin', displayName: 'Admin' },
+        challenge: 'Y2hhbGxlbmdlXzE',
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+        excludeCredentials: [{ type: 'public-key', id: 'ZXhjbHVkZV8x', transports: null }],
+        extensions: { credProps: true, uvm: null },
+      },
+    })
+    expect(createMock).toHaveBeenCalledTimes(1)
+    expect(regResult.id).toBe('cred_reg_1')
+    expect(regResult.extensions).toEqual({ credProps: { rk: true } })
+    expect((regResult.response as Record<string, unknown>).transports).toEqual(['internal'])
+
+    const authResult = await runPasskeyAssertion({
+      publicKey: {
+        challenge: 'Y2hhbGxlbmdlXzI',
+        rpId: 'cloudpilot.example.com',
+        allowCredentials: [{ type: 'public-key', id: 'YWxsb3dfMQ', transports: null }],
+        extensions: null,
+      },
+    })
+    expect(getMock).toHaveBeenCalledTimes(1)
+    expect(authResult.id).toBe('cred_auth_1')
+    expect(authResult.extensions).toEqual({})
+    expect((authResult.response as Record<string, unknown>).userHandle).toBe('ERI')
+
+    vi.unstubAllGlobals()
   })
 
   it('BootstrapView completes first-run admin bootstrap and mandatory TOTP setup', async () => {

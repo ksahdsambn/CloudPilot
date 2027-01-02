@@ -352,7 +352,7 @@ async function confirmPasskeyEnrollment() {
           class="cp-tab-btn"
           :class="{ active: mfaMethod === 'totp' }"
           data-testid="mfa-tab-totp"
-          @click="mfaMethod = 'totp'; mfaCode = ''"
+          @click="mfaMethod = 'totp'; mfaCode = ''; localError = null; localNotice = ''"
         >
           TOTP 动态码
         </button>
@@ -362,7 +362,7 @@ async function confirmPasskeyEnrollment() {
           class="cp-tab-btn"
           :class="{ active: mfaMethod === 'recovery_code' }"
           data-testid="mfa-tab-recovery"
-          @click="mfaMethod = 'recovery_code'; mfaCode = ''"
+          @click="mfaMethod = 'recovery_code'; mfaCode = ''; localError = null; localNotice = ''"
         >
           一次性恢复码
         </button>
@@ -372,7 +372,7 @@ async function confirmPasskeyEnrollment() {
           class="cp-tab-btn"
           :class="{ active: mfaMethod === 'passkey' }"
           data-testid="mfa-tab-passkey"
-          @click="mfaMethod = 'passkey'"
+          @click="mfaMethod = 'passkey'; localError = null; localNotice = ''"
         >
           Passkey 验证
         </button>
@@ -439,7 +439,7 @@ async function confirmPasskeyEnrollment() {
           type="button"
           class="cp-tab-btn"
           :class="{ active: enrollTab === 'totp' }"
-          @click="enrollTab = 'totp'"
+          @click="enrollTab = 'totp'; localError = null; localNotice = ''"
         >
           绑定 TOTP
         </button>
@@ -447,7 +447,7 @@ async function confirmPasskeyEnrollment() {
           type="button"
           class="cp-tab-btn"
           :class="{ active: enrollTab === 'passkey' }"
-          @click="enrollTab = 'passkey'"
+          @click="enrollTab = 'passkey'; localError = null; localNotice = ''"
         >
           注册 Passkey
         </button>

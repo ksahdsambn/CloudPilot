@@ -158,4 +158,44 @@ describe('authStore', () => {
     expect(auth.state.sessionRevoked).toBe(true)
     expect(auth.state.globalError?.code).toBe('SESSION_REVOKED')
   })
+
+  it('does not set globalError when initial unauthenticated /auth/me returns 401 UNAUTHENTICATED', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/api/v1/auth/bootstrap/status')) {
+        return new Response(JSON.stringify({ bootstrapped: true, registration_open: false }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.endsWith('/api/v1/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            code: 'UNAUTHENTICATED',
+            message: 'Missing authentication credentials',
+            request_id: 'req_test_unauth_401',
+            retryable: false,
+          }),
+          {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        )
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const auth = useAuthStore()
+    const redirect = await ensureAuthGuard({
+      path: '/overview',
+      fullPath: '/overview',
+      meta: {},
+    } as never)
+
+    expect(redirect).toBe('/login?redirect=%2Foverview')
+    expect(auth.isAuthenticated.value).toBe(false)
+    expect(auth.state.sessionRevoked).toBe(false)
+    expect(auth.state.globalError).toBeNull()
+  })
 })

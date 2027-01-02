@@ -117,6 +117,9 @@ export function setAuthenticatedUser(user: UserProfile | null, csrfToken?: strin
   if (user) {
     state.sessionRevoked = false
     state.sessionRevokedReason = null
+    if (state.globalError?.status === 401) {
+      setGlobalError(null)
+    }
     if (!state.dataUpdatedAt) {
       markDataFresh()
     }
@@ -286,7 +289,9 @@ export async function refreshSession(force = false): Promise<void> {
     state.loading = true
     try {
       try {
-        const bootstrap = await apiClient.get('/api/v1/auth/bootstrap/status')
+        const bootstrap = await apiClient.get('/api/v1/auth/bootstrap/status', {
+          suppressGlobalError: true,
+        })
         state.bootstrapped = bootstrap.bootstrapped
       } catch {
         // Keep bootstrapped null if probe fails (e.g. offline/unit test)
@@ -299,11 +304,16 @@ export async function refreshSession(force = false): Promise<void> {
       }
 
       try {
-        const me = await apiClient.get('/api/v1/auth/me')
+        const me = await apiClient.get('/api/v1/auth/me', {
+          suppressGlobalError: true,
+        })
         state.user = me
         state.sessionRevoked = false
         state.sessionRevokedReason = null
         state.resyncNeeded = false
+        if (state.globalError?.status === 401) {
+          setGlobalError(null)
+        }
         markDataFresh()
       } catch (err) {
         if (err instanceof ApiError && err.code === 'SESSION_REVOKED') {
@@ -350,6 +360,10 @@ export async function ensureAuthGuard(to: RouteLocationNormalized): Promise<true
 
   if (state.bootstrapped === true && to.path === '/bootstrap') {
     return state.user ? '/overview' : '/login'
+  }
+
+  if (!state.user && !state.sessionRevoked && state.globalError?.status === 401) {
+    setGlobalError(null)
   }
 
   if (isPublic) {
@@ -452,6 +466,9 @@ apiClient.setHooks({
     announceStatus(`请求触发限流（429），请在 ${wait} 后重试`, 'assertive')
   },
   onRequestError: (error) => {
+    if (error.status === 401 && state.user === null && error.code !== 'SESSION_REVOKED') {
+      return
+    }
     setGlobalError(error)
   },
 })
