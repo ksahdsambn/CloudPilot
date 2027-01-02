@@ -93,12 +93,15 @@ describe('Users, Invitations & Quotas Views', () => {
     await wrapper.find('[data-testid="disable-user-btn-usr_member_1"]').trigger('click')
     await flushPromises()
     await wrapper.find('[data-testid="confirm-danger-btn"]').trigger('click')
-    await flushPromises()
 
-    expect(postSpy).toHaveBeenCalledWith('/api/v1/users/{id}/disable', {
-      params: { path: { id: 'usr_member_1' } },
-      confirmationToken: 'ctok_user_1',
+    await vi.waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/api/v1/users/{id}/disable', {
+        params: { path: { id: 'usr_member_1' } },
+        confirmationToken: 'ctok_user_1',
+      })
     })
+    roWrapper.unmount()
+    wrapper.unmount()
   })
 
   it('InvitationsView creates 24h invitation and revokes pending invite', async () => {
@@ -178,17 +181,19 @@ describe('Users, Invitations & Quotas Views', () => {
     await wrapper.find('#q-monthly-budget').setValue('80.00')
     await wrapper.find('[data-testid="toggle-allow-auto-destroy"]').setValue(true)
     await wrapper.find('[data-testid="quota-editor-form"]').trigger('submit')
-    await flushPromises()
 
-    expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/quotas', {
-      params: { path: { id: 'usr_member_1' } },
-      body: expect.objectContaining({
-        allow_auto_destroy: true,
-        monthly_budget: expect.objectContaining({ amount_minor: 80000000, currency: 'USD' }),
-      }),
-      confirmationToken: 'ctok_quota_1',
+    await vi.waitFor(() => {
+      expect(putSpy).toHaveBeenCalledWith('/api/v1/users/{id}/quotas', {
+        params: { path: { id: 'usr_member_1' } },
+        body: expect.objectContaining({
+          allow_auto_destroy: true,
+          monthly_budget: expect.objectContaining({ amount_minor: 80000000, currency: 'USD' }),
+        }),
+        confirmationToken: 'ctok_quota_1',
+      })
+      expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(true)
     })
-    expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 
   it('QuotasView displays live used/reserved/remaining/resets_at_utc and separates delayed billed vs committed cost', async () => {
@@ -340,8 +345,9 @@ describe('Users, Invitations & Quotas Views', () => {
 
     // 1) Initial save succeeds -> green user-quota-notice appears
     await wrapper.find('[data-testid="quota-editor-form"]').trigger('submit')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(true)
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(true)
+    })
 
     // 2) Expire re-auth and cancel re-auth modal on next save -> stale green notice MUST NOT stay visible
     setAuthenticatedUser({ ...adminUser, reauthenticated_until: null })
@@ -349,15 +355,17 @@ describe('Users, Invitations & Quotas Views', () => {
     await flushPromises()
     closeReauthModal(false)
     await submitPromise
-    await flushPromises()
-    expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(false)
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(false)
+    })
 
     // 3) Re-authenticate, succeed once, then fail next save with ApiError -> stale notice cleared & error shown
     setAuthenticatedUser(adminUser)
     putSpy.mockResolvedValueOnce({ ...MOCK_QUOTA } as never)
     await wrapper.find('[data-testid="quota-editor-form"]').trigger('submit')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(true)
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(true)
+    })
 
     putSpy.mockRejectedValueOnce(
       new ApiError({
@@ -369,22 +377,25 @@ describe('Users, Invitations & Quotas Views', () => {
       }),
     )
     await wrapper.find('[data-testid="quota-editor-form"]').trigger('submit')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="global-error-banner"]').exists()).toBe(true)
-    expect(postSpy).toHaveBeenCalled()
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="user-quota-notice"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="global-error-banner"]').exists()).toBe(true)
+      expect(postSpy).toHaveBeenCalled()
+    })
 
     // 4) Navigating directly to /users/usr_readonly_1 reloads fresh user data (A-06)
     await router.push('/users/usr_readonly_1')
-    await flushPromises()
-    expect(wrapper.text()).toContain('审计观察员')
-    expect(
-      getSpy.mock.calls.some(
-        ([p, o]) =>
-          p === '/api/v1/users/{id}' &&
-          (o?.params as { path?: { id?: string } } | undefined)?.path?.id === 'usr_readonly_1',
-      ),
-    ).toBe(true)
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('审计观察员')
+      expect(
+        getSpy.mock.calls.some(
+          ([p, o]) =>
+            p === '/api/v1/users/{id}' &&
+            (o?.params as { path?: { id?: string } } | undefined)?.path?.id === 'usr_readonly_1',
+        ),
+      ).toBe(true)
+    })
+    wrapper.unmount()
   })
 
   it('QuotaMetricCard renders explicit exhausted danger styling for limit=0 and remaining=0 (A-10)', () => {
@@ -431,5 +442,6 @@ describe('Users, Invitations & Quotas Views', () => {
     expect(patchSpy).not.toHaveBeenCalled()
     expect(deleteSpy).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="my-quota-metrics"]').exists()).toBe(true)
+    wrapper.unmount()
   })
 })

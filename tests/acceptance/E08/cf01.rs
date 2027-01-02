@@ -868,7 +868,9 @@ async fn e08_cf01_notifier_web_regression_port() -> anyhow::Result<()> {
     assert!(!bark_reqs[0].path.contains(bark_key));
 
     let traffic_view = read_utf8("web/src/traffic/views/TrafficOverviewView.vue");
-    assert!(traffic_view.contains("connectNulls: false"));
+    assert!(traffic_view.contains("TrafficTrendChart"));
+    let traffic_chart = read_utf8("web/src/charts/TrafficTrendChart.vue");
+    assert!(traffic_chart.contains("connectNulls: false"));
     let countdowns_view = read_utf8("web/src/traffic/views/TrafficCountdownsView.vue");
     assert!(countdowns_view.contains("reasonCode"));
     assert!(countdowns_view.contains("PROTECTION_LOCKED"));

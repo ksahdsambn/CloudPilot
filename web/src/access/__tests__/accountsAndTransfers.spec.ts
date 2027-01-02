@@ -135,20 +135,22 @@ describe('Accounts, Permissions Matrix, Unassigned & Ownership Transfers', () =>
     await wrapper.find('#new-acc-external-id').setValue('cp-ext-999')
     await wrapper.find('#new-acc-ttl').setValue('1800')
     await wrapper.find('[data-testid="add-account-form"]').trigger('submit')
-    await flushPromises()
 
-    expect(postSpy).toHaveBeenCalledWith('/api/v1/accounts', {
-      body: expect.objectContaining({
-        alias: 'STS跨账号生产',
-        credential: expect.objectContaining({
-          kind: 'assume_role',
-          role_arn: 'arn:aws:iam::999888777666:role/cp-ops',
-          external_id: 'cp-ext-999',
-          session_duration_seconds: 1800,
+    await vi.waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith('/api/v1/accounts', {
+        body: expect.objectContaining({
+          alias: 'STS跨账号生产',
+          credential: expect.objectContaining({
+            kind: 'assume_role',
+            role_arn: 'arn:aws:iam::999888777666:role/cp-ops',
+            external_id: 'cp-ext-999',
+            session_duration_seconds: 1800,
+          }),
         }),
-      }),
-      confirmationToken: 'ctok_acc_1',
+        confirmationToken: 'ctok_acc_1',
+      })
     })
+    wrapper.unmount()
   })
 
   it('AccountDetailView renders 9-category IAM permission matrix, per-region sync retry, and hides admin tabs for member', async () => {
@@ -364,10 +366,12 @@ describe('Accounts, Permissions Matrix, Unassigned & Ownership Transfers', () =>
     await wrapper.find('[data-testid="transfer-execute-btn"]').trigger('click')
     await flushPromises()
     await wrapper.find('[data-testid="confirm-danger-btn"]').trigger('click')
-    await flushPromises()
 
-    expect(wrapper.find('[data-testid="transfer-completed-banner"]').exists()).toBe(true)
+    await vi.waitFor(() => {
+      expect(wrapper.find('[data-testid="transfer-completed-banner"]').exists()).toBe(true)
+    })
     expect(MOCK_TRANSFER_PREVIEW.eligible).toBe(true)
+    wrapper.unmount()
   })
 
   it('AccountsView renders card grid, CredentialFormFields secret toggle, and UnassignedResourcesView refreshes on concurrent 409 conflict', async () => {
@@ -499,10 +503,12 @@ describe('Accounts, Permissions Matrix, Unassigned & Ownership Transfers', () =>
     await wrapper.find('[data-testid="transfer-execute-btn"]').trigger('click')
     await flushPromises()
     await wrapper.find('[data-testid="confirm-danger-btn"]').trigger('click')
-    await flushPromises()
 
-    const instCallsAfter = getSpy.mock.calls.filter(([p]) => p === '/api/v1/instances').length
-    expect(instCallsAfter).toBeGreaterThan(instCallsBefore)
+    await vi.waitFor(() => {
+      const instCallsAfter = getSpy.mock.calls.filter(([p]) => p === '/api/v1/instances').length
+      expect(instCallsAfter).toBeGreaterThan(instCallsBefore)
+    })
+    wrapper.unmount()
   })
 
   it('UnassignedResourcesView clears stale success notice on subsequent 409 conflict (A-05)', async () => {

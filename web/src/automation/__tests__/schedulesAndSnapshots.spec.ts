@@ -144,12 +144,13 @@ describe('SchedulesView & SnapshotPoliciesView', () => {
     const confirmInput = memWrapper.get('[data-testid="confirm-phrase-input"]')
     await confirmInput.setValue('确认启用自动销毁')
     await memWrapper.get('[data-testid="confirm-danger-btn"]').trigger('click')
-    await flushPromises()
 
-    expect(postSpy).toHaveBeenCalledWith(
-      '/api/v1/schedules',
-      expect.objectContaining({ confirmationToken: 'ct_expire_destroy_1' }),
-    )
+    await vi.waitFor(() => {
+      expect(postSpy).toHaveBeenCalledWith(
+        '/api/v1/schedules',
+        expect.objectContaining({ confirmationToken: 'ct_expire_destroy_1' }),
+      )
+    })
     memWrapper.unmount()
   })
 
@@ -245,13 +246,14 @@ describe('SchedulesView & SnapshotPoliciesView', () => {
     await flushPromises()
     // Second submit after CONFIRMATION_REQUIRED triggers acquireConfirmationToken
     await adminWrapper.get('[data-testid="confirm-danger-btn"]').trigger('click')
-    await flushPromises()
 
-    expect(deleteSpy).toHaveBeenCalledTimes(2)
-    expect(deleteSpy).toHaveBeenLastCalledWith(
-      '/api/v1/snapshot-policies/{id}',
-      expect.objectContaining({ confirmationToken: 'ct_del_sp_1' }),
-    )
+    await vi.waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledTimes(2)
+      expect(deleteSpy).toHaveBeenLastCalledWith(
+        '/api/v1/snapshot-policies/{id}',
+        expect.objectContaining({ confirmationToken: 'ct_del_sp_1' }),
+      )
+    })
     adminWrapper.unmount()
   })
 })
